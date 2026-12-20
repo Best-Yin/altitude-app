@@ -55,3 +55,25 @@ button.ghost { background: transparent; color: var(--accent); border: 1px solid 
 .settings select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
 footer { line-height: 1.6; padding: 0 4px; }
 .linkBtn { display: inline-block; text-decoration: none; color: var(--accent); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; font-size: 13px; }
+
+/* Compact strip for split screen beside a map app: only altitude, temperature, speed and the camera alert. */
+@media (max-height: 460px) {
+  main { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 6px; padding: 6px; max-width: none; }
+  .wide { display: none; }
+  .grid { display: contents; }
+  .start, .alert { grid-column: 1 / -1; }
+  .card { padding: 8px 10px; border-radius: 12px; }
+  .hero { text-align: left; }
+  .hero .row { justify-content: flex-start; gap: 2px 8px; }
+  .big { font-size: 44px; margin: 0 0 2px; }
+  .mid { font-size: 32px; }
+  .big small, .mid small { font-size: 12px; margin-left: 3px; }
+  .label, .sub { font-size: 11px; }
+  #wxMore, #wxTime, #altAcc { display: none; }
+  .alert { padding: 6px 10px; gap: 10px; }
+  .limit { width: 46px; height: 46px; border-width: 5px; font-size: 18px; }
+  .alertText { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .alertText strong { font-size: 15px; }
+  #alertDist { font-size: 20px; }
+  #alertAddr { display: none; }
+}

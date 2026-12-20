@@ -16,7 +16,7 @@
 </head>
 <body>
 <main>
-  <header>
+  <header class="wide">
     <h1>高度儀</h1>
     <span id="status" class="pill">等待定位</span>
   </header>
@@ -61,7 +61,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card wide">
     <div class="label">GPS 座標</div>
     <div class="coords" id="coords">--</div>
     <div class="row sub">
@@ -71,7 +71,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card wide">
     <div class="label">今日步數</div>
     <div class="row">
       <div class="mid"><span id="steps">0</span><small>步</small></div>
@@ -80,16 +80,16 @@
     <div class="sub" id="stepMore">約 0 公尺</div>
   </section>
 
-  <section class="card">
+  <section class="card wide">
     <div class="label">附近測速照相 <span id="camCount" class="sub"></span></div>
     <ul id="camList" class="camList"><li class="sub">定位後顯示</li></ul>
   </section>
 
-  <section class="card mapCard">
+  <section class="card mapCard wide">
     <div id="map"></div>
   </section>
 
-  <section class="card settings">
+  <section class="card settings wide">
     <label><input type="checkbox" id="optVoice" checked> 語音提醒</label>
     <label><input type="checkbox" id="optAwake" checked> 螢幕保持開啟</label>
     <label>提醒距離
@@ -101,7 +101,7 @@
     </label>
   </section>
 
-  <footer class="sub">
+  <footer class="sub wide">
     測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式，<span id="camUpdated"></span>。
     氣象與地形高度：Open-Meteo。地圖：© OpenStreetMap。提醒僅供參考，請依現場標誌行駛。
   </footer>
