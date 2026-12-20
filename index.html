@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>高度儀｜海拔・GPS・氣溫・測速照相</title>
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="高度儀">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>高度儀</h1>
+    <span id="status" class="pill">等待定位</span>
+  </header>
+
+  <section id="start" class="card start">
+    <p>開啟後會持續讀取你的位置，全球各地都能顯示海拔、座標與氣溫；在台灣還會在接近測速照相時提醒。</p>
+    <button id="startBtn" type="button">開始定位</button>
+    <p id="startErr" class="err" hidden></p>
+  </section>
+
+  <section id="alert" class="alert" hidden>
+    <div class="limit"><span id="alertLimit">--</span></div>
+    <div class="alertText">
+      <strong id="alertTitle">前方測速照相</strong>
+      <span id="alertDist">--</span>
+      <span id="alertAddr" class="sub"></span>
+    </div>
+  </section>
+
+  <section class="card hero">
+    <div class="label">海拔高度</div>
+    <div class="big"><span id="alt">--</span><small>公尺</small></div>
+    <div class="row sub">
+      <span>GPS <b id="altGps">--</b></span>
+      <span>地形 <b id="altDem">--</b></span>
+      <span id="altAcc"></span>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <div class="label">氣溫</div>
+      <div class="mid"><span id="temp">--</span><small>°C</small></div>
+      <div class="sub" id="wxDesc">--</div>
+      <div class="sub" id="wxMore"></div>
+    </div>
+    <div class="card">
+      <div class="label">時速</div>
+      <div class="mid" id="speedBox"><span id="speed">--</span><small>km/h</small></div>
+      <div class="sub">方向 <b id="heading">--</b></div>
+      <div class="sub" id="wxTime"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="label">GPS 座標</div>
+    <div class="coords" id="coords">--</div>
+    <div class="row sub">
+      <span id="acc">精度 --</span>
+      <span class="row"><a id="gmapLink" class="ghost linkBtn" href="https://www.google.com/maps" target="_blank" rel="noopener">開啟 Google 地圖</a>
+      <button id="copyBtn" type="button" class="ghost">複製座標</button></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="label">今日步數</div>
+    <div class="row">
+      <div class="mid"><span id="steps">0</span><small>步</small></div>
+      <button id="stepBtn" type="button" class="ghost">開始計步</button>
+    </div>
+    <div class="sub" id="stepMore">約 0 公尺</div>
+  </section>
+
+  <section class="card">
+    <div class="label">附近測速照相 <span id="camCount" class="sub"></span></div>
+    <ul id="camList" class="camList"><li class="sub">定位後顯示</li></ul>
+  </section>
+
+  <section class="card mapCard">
+    <div id="map"></div>
+  </section>
+
+  <section class="card settings">
+    <label><input type="checkbox" id="optVoice" checked> 語音提醒</label>
+    <label><input type="checkbox" id="optAwake" checked> 螢幕保持開啟</label>
+    <label>提醒距離
+      <select id="optDist">
+        <option value="300">300 公尺</option>
+        <option value="500" selected>500 公尺</option>
+        <option value="1000">1 公里</option>
+      </select>
+    </label>
+  </section>
+
+  <footer class="sub">
+    測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式，<span id="camUpdated"></span>。
+    氣象與地形高度：Open-Meteo。地圖：© OpenStreetMap。提醒僅供參考，請依現場標誌行駛。
+  </footer>
+</main>
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
