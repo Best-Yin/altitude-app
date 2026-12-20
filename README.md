@@ -6,3 +6,10 @@
 - 定位需要 HTTPS，以 GitHub Pages 發佈即可使用；手機開啟後可「加入主畫面」。
 - 測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺資料集 7320，政府資料開放授權條款第 1 版），`cameras.json` 為快照。
 - 氣象與地形高度：Open-Meteo。地圖：OpenStreetMap、Leaflet。
+
+## Android 懸浮視窗版
+
+`android/` 是原生 Android App：以前景服務持續定位，並用可拖曳的懸浮視窗疊在其他 App（例如 Google 地圖）上方，顯示時速、海拔、氣溫與前方測速照相。
+
+- 建置：`cd android && gradle assembleDebug`（需 Android SDK 34）。
+- 已建置的 APK 放在 `download/altitude-overlay.apk`，為 debug 簽章。

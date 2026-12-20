@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.altimeter.overlay'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.altimeter.overlay'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // The speed camera snapshot is shared with the web app at the repository root.
+    sourceSets.main.assets.srcDirs = [layout.buildDirectory.dir('sharedAssets')]
+    lint { abortOnError false }
+}
+
+tasks.register('copySharedAssets', Copy) {
+    from('../../cameras.json')
+    into(layout.buildDirectory.dir('sharedAssets'))
+}
+preBuild.dependsOn 'copySharedAssets'

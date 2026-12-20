@@ -1,0 +1,446 @@
+package app.altimeter.overlay;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.media.AudioAttributes;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Keeps reading GPS in the foreground and draws a small draggable panel over other apps (e.g. a map). */
+public class OverlayService extends Service implements LocationListener {
+
+    static final String ACTION_STOP = "app.altimeter.overlay.STOP";
+    static final String PREFS = "settings";
+    static volatile boolean running = false;
+
+    private static final String CHANNEL = "overlay";
+    private static final int COLOR_PANEL = 0xE60B1220, COLOR_WARN = 0xF07A4A00, COLOR_OVER = 0xF0A01216;
+    private static final int COLOR_TEXT = 0xFFEEF3FB, COLOR_DIM = 0xFF9FB0CC, COLOR_ACCENT = 0xFF4FD1C5, COLOR_DANGER = 0xFFFF6B6B;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final CameraDb cameras = new CameraDb();
+    private final Map<CameraDb.Camera, Long> warned = new HashMap<>();
+
+    private SharedPreferences prefs;
+    private WindowManager wm;
+    private WindowManager.LayoutParams lp;
+    private LinearLayout panel, alertRow;
+    private GradientDrawable panelBg;
+    private TextView speedView, infoView, limitView, alertDistView;
+    private LocationManager lm;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private boolean started;
+
+    private Location prevFix;
+    private float heading = Float.NaN;
+    private Double mslAlt, demAlt, temperature;
+    private double wxLat, wxLon;
+    private long wxTime;
+    private boolean wxBusy;
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (started) return START_STICKY;
+
+        boolean located = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (!located || !Settings.canDrawOverlays(this)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        try {
+            startInForeground();
+        } catch (RuntimeException e) { // the system refused a foreground start
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        started = true;
+        running = true;
+
+        io.execute(() -> {
+            try {
+                cameras.load(this);
+            } catch (Exception ignored) {
+                // the panel still shows speed, altitude and temperature without camera data
+            }
+        });
+        tts = new TextToSpeech(this, status -> {
+            if (status != TextToSpeech.SUCCESS) return;
+            tts.setLanguage(Locale.TAIWAN);
+            tts.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            ttsReady = true;
+        });
+        showPanel();
+        lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this, Looper.getMainLooper());
+        } catch (SecurityException | IllegalArgumentException e) {
+            infoView.setText("無法使用 GPS");
+        }
+        return START_STICKY;
+    }
+
+    private void startInForeground() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "懸浮視窗", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, OverlayService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("高度儀懸浮視窗執行中")
+                .setContentText("顯示時速、海拔、氣溫與測速提醒")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "關閉", stop).build())
+                .build();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+        } else {
+            startForeground(1, n);
+        }
+    }
+
+    // ---------- panel ----------
+
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private TextView text(float sizeDp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp);
+        t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private void showPanel() {
+        float s = prefs.getInt("size", 1) == 0 ? 0.8f : prefs.getInt("size", 1) == 2 ? 1.3f : 1f;
+
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(10 * s), dp(8 * s), dp(10 * s), dp(8 * s));
+        panelBg = new GradientDrawable();
+        panelBg.setCornerRadius(dp(14 * s));
+        panelBg.setColor(COLOR_PANEL);
+        panelBg.setStroke(dp(1), 0x66FFFFFF);
+        panel.setBackground(panelBg);
+
+        // Camera warning: speed-limit sign and distance. Hidden until a camera is ahead.
+        alertRow = new LinearLayout(this);
+        alertRow.setOrientation(LinearLayout.HORIZONTAL);
+        alertRow.setGravity(Gravity.CENTER_VERTICAL);
+        alertRow.setVisibility(View.GONE);
+        limitView = text(15 * s, Color.BLACK, true);
+        limitView.setGravity(Gravity.CENTER);
+        GradientDrawable sign = new GradientDrawable();
+        sign.setShape(GradientDrawable.OVAL);
+        sign.setColor(Color.WHITE);
+        sign.setStroke(dp(4 * s), 0xFFE0242B);
+        limitView.setBackground(sign);
+        alertRow.addView(limitView, new LinearLayout.LayoutParams(dp(38 * s), dp(38 * s)));
+        alertDistView = text(18 * s, Color.WHITE, true);
+        alertDistView.setPadding(dp(8 * s), 0, 0, 0);
+        alertRow.addView(alertDistView);
+        panel.addView(alertRow);
+
+        LinearLayout speedRow = new LinearLayout(this);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.BOTTOM);
+        speedView = text(40 * s, COLOR_TEXT, true);
+        speedView.setText("--");
+        speedRow.addView(speedView);
+        TextView unit = text(12 * s, COLOR_DIM, false);
+        unit.setText(" km/h");
+        unit.setPadding(0, 0, 0, dp(6 * s));
+        speedRow.addView(unit);
+        panel.addView(speedRow);
+
+        infoView = text(14 * s, COLOR_ACCENT, true);
+        infoView.setText("定位中…");
+        panel.addView(infoView);
+
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = prefs.getInt("x", dp(12));
+        lp.y = prefs.getInt("y", dp(120));
+        panel.setOnTouchListener(new DragListener());
+        try {
+            wm.addView(panel, lp);
+        } catch (RuntimeException e) { // overlay permission was withdrawn
+            panel = null;
+            stopSelf();
+        }
+    }
+
+    /** Drag to move; the position is remembered. */
+    private final class DragListener implements View.OnTouchListener {
+        private int startX, startY;
+        private float downX, downY;
+
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = lp.x;
+                    startY = lp.y;
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    lp.x = startX + Math.round(e.getRawX() - downX);
+                    lp.y = startY + Math.round(e.getRawY() - downY);
+                    try {
+                        wm.updateViewLayout(panel, lp);
+                    } catch (RuntimeException ignored) {
+                        // view already removed
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    // ---------- location ----------
+
+    @Override
+    public void onLocationChanged(Location loc) {
+        if (panel == null) return;
+
+        // Speed and heading: from the receiver when it reports them, otherwise from the previous fix.
+        float kmh = Float.NaN;
+        float brg = Float.NaN;
+        if (loc.hasSpeed()) kmh = loc.getSpeed() * 3.6f;
+        if (loc.hasBearing()) brg = loc.getBearing();
+        if (prevFix != null) {
+            float dt = (loc.getElapsedRealtimeNanos() - prevFix.getElapsedRealtimeNanos()) / 1e9f;
+            float d = prevFix.distanceTo(loc);
+            if (dt >= 0.5f && dt <= 10f) {
+                if (Float.isNaN(kmh)) kmh = d > Math.max(3f, loc.getAccuracy() / 4f) ? d / dt * 3.6f : 0f;
+                if (Float.isNaN(brg) && d > 5f) brg = prevFix.bearingTo(loc);
+            }
+        }
+        prevFix = loc;
+        if (!Float.isNaN(brg) && !Float.isNaN(kmh) && kmh >= 5f) heading = (brg + 360f) % 360f;
+
+        speedView.setText(Float.isNaN(kmh) ? "--" : String.valueOf(Math.round(kmh)));
+
+        // Camera ahead: only while driving toward it.
+        CameraDb.Hit hit = null;
+        if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading)) {
+            hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500));
+        }
+        boolean over = hit != null && kmh > hit.cam.limit;
+        if (hit == null) {
+            alertRow.setVisibility(View.GONE);
+            panelBg.setColor(COLOR_PANEL);
+        } else {
+            limitView.setText(String.valueOf(hit.cam.limit));
+            alertDistView.setText(CameraDb.formatDistance(hit.distance));
+            alertRow.setVisibility(View.VISIBLE);
+            panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
+            announce(hit);
+        }
+        speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
+
+        refreshAltitude(loc);
+        refreshWeather(loc.getLatitude(), loc.getLongitude());
+        renderInfo(loc);
+    }
+
+    private void announce(CameraDb.Hit hit) {
+        long now = System.currentTimeMillis();
+        Long last = warned.get(hit.cam);
+        if (last != null && now - last < 3 * 60_000L) return;
+        warned.put(hit.cam, now);
+        if (!ttsReady || !prefs.getBoolean("voice", true)) return;
+        String msg = "前方" + CameraDb.formatDistance(hit.distance) + (hit.cam.section ? "區間測速" : "測速照相") + "，速限" + hit.cam.limit;
+        tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "cam");
+    }
+
+    /** GPS height is above the ellipsoid; Android 14+ can convert it to height above sea level on the device. */
+    private void refreshAltitude(Location loc) {
+        if (!loc.hasAltitude()) return;
+        if (Build.VERSION.SDK_INT < 34) return;
+        if (loc.hasMslAltitude()) {
+            mslAlt = loc.getMslAltitudeMeters();
+            return;
+        }
+        final Location copy = new Location(loc);
+        io.execute(() -> {
+            try {
+                new android.location.altitude.AltitudeConverter().addMslAltitudeToLocation(this, copy);
+                if (copy.hasMslAltitude()) {
+                    final double v = copy.getMslAltitudeMeters();
+                    main.post(() -> mslAlt = v);
+                }
+            } catch (Exception | LinkageError ignored) {
+                // fall back to terrain height or raw GPS height
+            }
+        });
+    }
+
+    private void renderInfo(Location loc) {
+        Double alt = mslAlt != null ? mslAlt : demAlt != null ? demAlt : loc.hasAltitude() ? Double.valueOf(loc.getAltitude()) : null;
+        StringBuilder sb = new StringBuilder();
+        sb.append("▲ ").append(alt == null ? "--" : String.valueOf(Math.round(alt))).append(" m");
+        if (temperature != null) sb.append("   ").append(String.format(Locale.US, "%.1f", temperature)).append("°C");
+        infoView.setText(sb);
+    }
+
+    // ---------- weather and terrain height (Open-Meteo, worldwide) ----------
+
+    private void refreshWeather(final double lat, final double lon) {
+        long now = System.currentTimeMillis();
+        if (wxBusy) return;
+        if (wxTime != 0 && now - wxTime < 10 * 60_000L && CameraDb.distance(lat, lon, wxLat, wxLon) < 1000) return;
+        if (wxTime != 0 && now - wxTime < 30_000L) return; // do not hammer the server after a failure
+        wxBusy = true;
+        wxTime = now;
+        wxLat = lat;
+        wxLon = lon;
+        io.execute(() -> {
+            Double temp = null, dem = null;
+            try {
+                JSONObject o = getJson(String.format(Locale.US,
+                        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m", lat, lon));
+                temp = o.getJSONObject("current").getDouble("temperature_2m");
+            } catch (Exception ignored) {
+                // keep the last value
+            }
+            try {
+                JSONObject o = getJson(String.format(Locale.US,
+                        "https://api.open-meteo.com/v1/elevation?latitude=%.5f&longitude=%.5f", lat, lon));
+                dem = o.getJSONArray("elevation").getDouble(0);
+            } catch (Exception ignored) {
+                // keep the last value
+            }
+            final Double t = temp, d = dem;
+            main.post(() -> {
+                wxBusy = false;
+                if (t != null) temperature = t;
+                if (d != null) demAlt = d;
+                if (t == null && d == null) wxLat = wxLon = 999; // offline: try again after the short back-off
+            });
+        });
+    }
+
+    private static JSONObject getJson(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    // ---------- lifecycle ----------
+
+    @Override
+    public void onProviderEnabled(String provider) {
+    }
+
+    @Override
+    public void onProviderDisabled(String provider) {
+        if (infoView != null) infoView.setText("請開啟定位");
+    }
+
+    @Override
+    public void onStatusChanged(String provider, int status, Bundle extras) {
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        if (lm != null) lm.removeUpdates(this);
+        if (panel != null && wm != null) {
+            try {
+                wm.removeView(panel);
+            } catch (RuntimeException ignored) {
+                // already gone
+            }
+        }
+        if (tts != null) tts.shutdown();
+        io.shutdownNow();
+        super.onDestroy();
+    }
+
+    static void start(Context ctx) {
+        ctx.startForegroundService(new Intent(ctx, OverlayService.class));
+    }
+
+    static void stop(Context ctx) {
+        ctx.stopService(new Intent(ctx, OverlayService.class));
+    }
+}
