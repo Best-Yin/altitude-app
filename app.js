@@ -54,10 +54,9 @@ function drawMap(lat, lon) {
     map.panTo([lat, lon], { animate: false });
   }
   camLayer.clearLayers();
-  for (const n of state.near) {
-    const c = n.cam;
-    L.circleMarker([c[0], c[1]], { radius: 7, color: '#e0242b', weight: 3, fillColor: '#fff', fillOpacity: 1 })
-      .bindPopup(`${c[4]}<br>速限 ${c[2]}${c[5] ? '（區間測速）' : ''}`).addTo(camLayer);
+  if (state.target) {
+    const c = state.target.cam;
+    L.circleMarker([c[0], c[1]], { radius: 9, color: '#e0242b', weight: 4, fillColor: '#fff', fillOpacity: 1 }).addTo(camLayer);
   }
 }
 
@@ -111,7 +110,7 @@ async function loadCameras() {
     $('camUpdated').textContent = `共 ${d.count} 處，資料日期 ${d.updated.slice(0, 10)}`;
     if (state.pos) onPosition(state.pos);
   } catch (e) {
-    $('camList').innerHTML = '<li class="sub">測速資料載入失敗</li>';
+    $('camUpdated').textContent = '測速資料載入失敗';
   }
 }
 
@@ -126,22 +125,17 @@ function updateCameras(lat, lon, speedKmh) {
   near.sort((a, b) => a.dist - b.dist);
   state.near = near;
 
-  $('camCount').textContent = near.length ? `5 公里內 ${near.length} 處` : '';
-  $('camList').innerHTML = near.length ? near.slice(0, 5).map((n) =>
-    `<li><span class="lim">${n.cam[2]}</span><span class="addr">${esc(n.cam[4])}${n.cam[5] ? '<span class="tag">區間</span>' : ''}</span>` +
-    `<span class="dist">${fmtDist(n.dist)}<span class="sub"> ${COMPASS[Math.round(n.brg / 45) % 8]}</span></span></li>`).join('')
-    : '<li class="sub">5 公里內沒有測速照相（資料僅涵蓋台灣）</li>';
-
   // A camera counts as "ahead" when we are moving toward it and (if known) travelling the direction it watches.
   const limitDist = +$('optDist').value;
   const moving = speedKmh != null && speedKmh >= 15 && state.heading != null;
   const target = near.find((n) => {
     if (n.dist > limitDist) return false;
-    if (!moving) return n.dist <= 150;
+    if (!moving) return false; // only warn while driving toward it
     if (angleDiff(state.heading, n.brg) > 50) return false;
     return n.cam[3] == null || angleDiff(state.heading, n.cam[3]) <= 60;
   });
 
+  state.target = target || null;
   const box = $('alert');
   if (!target) { box.hidden = true; $('speedBox').classList.remove('over'); return; }
   const over = speedKmh != null && speedKmh > target.cam[2];
@@ -175,8 +169,21 @@ function announce(text) {
 function onPosition(pos) {
   state.pos = pos;
   const c = pos.coords;
-  const speedKmh = Number.isFinite(c.speed) && c.speed !== null ? c.speed * 3.6 : null;
-  if (Number.isFinite(c.heading) && c.heading !== null && speedKmh >= 5) state.heading = c.heading;
+  let speedKmh = Number.isFinite(c.speed) && c.speed !== null ? c.speed * 3.6 : null;
+  let hdg = Number.isFinite(c.heading) && c.heading !== null ? c.heading : null;
+  // Some phones report no speed or heading; work them out from the previous fix.
+  const prev = state.prevFix;
+  if (prev) {
+    const dt = (pos.timestamp - prev.t) / 1000;
+    const d = distance(prev.lat, prev.lon, c.latitude, c.longitude);
+    if (dt >= 0.5 && dt <= 10) {
+      if (speedKmh == null) speedKmh = d > Math.max(3, c.accuracy / 4) ? d / dt * 3.6 : 0;
+      if (hdg == null && d > 5) hdg = bearing(prev.lat, prev.lon, c.latitude, c.longitude);
+    }
+  }
+  if (!prev || pos.timestamp - prev.t >= 900) state.prevFix = { lat: c.latitude, lon: c.longitude, t: pos.timestamp };
+  state.speedKmh = speedKmh;
+  if (hdg != null && speedKmh >= 5) state.heading = hdg;
 
   $('status').textContent = '定位中';
   $('status').className = 'pill ok';
@@ -249,8 +256,7 @@ function onMotion(e) {
   const mag = Math.hypot(g.x, g.y, g.z);
   pedo.grav += (mag - pedo.grav) * 0.02;            // slow average = gravity
   pedo.smooth += (mag - pedo.grav - pedo.smooth) * 0.3; // light smoothing of the rest
-  const c = state.pos && state.pos.coords;
-  if (c && Number.isFinite(c.speed) && c.speed !== null && c.speed * 3.6 > 12) { pedo.above = false; return; }
+  if (state.speedKmh > 12) { pedo.above = false; return; }
   const now = e.timeStamp || performance.now();
   if (!pedo.above && pedo.smooth > 1.2 && now - pedo.lastStep > 280) {
     pedo.above = true;

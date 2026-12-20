@@ -37,26 +37,25 @@
   </section>
 
   <section class="card hero">
-    <div class="label">海拔高度</div>
-    <div class="big"><span id="alt">--</span><small>公尺</small></div>
+    <div class="label">時速</div>
+    <div class="big" id="speedBox"><span id="speed">--</span><small>km/h</small></div>
     <div class="row sub">
-      <span>GPS <b id="altGps">--</b></span>
-      <span>地形 <b id="altDem">--</b></span>
-      <span id="altAcc"></span>
+      <span>方向 <b id="heading">--</b></span>
     </div>
   </section>
 
   <section class="grid">
     <div class="card">
+      <div class="label">海拔高度</div>
+      <div class="mid alt"><span id="alt">--</span><small>公尺</small></div>
+      <div class="sub">GPS <b id="altGps">--</b>　地形 <b id="altDem">--</b></div>
+      <div class="sub" id="altAcc"></div>
+    </div>
+    <div class="card">
       <div class="label">氣溫</div>
       <div class="mid"><span id="temp">--</span><small>°C</small></div>
       <div class="sub" id="wxDesc">--</div>
       <div class="sub" id="wxMore"></div>
-    </div>
-    <div class="card">
-      <div class="label">時速</div>
-      <div class="mid" id="speedBox"><span id="speed">--</span><small>km/h</small></div>
-      <div class="sub">方向 <b id="heading">--</b></div>
       <div class="sub" id="wxTime"></div>
     </div>
   </section>
@@ -78,11 +77,6 @@
       <button id="stepBtn" type="button" class="ghost">開始計步</button>
     </div>
     <div class="sub" id="stepMore">約 0 公尺</div>
-  </section>
-
-  <section class="card wide">
-    <div class="label">附近測速照相 <span id="camCount" class="sub"></span></div>
-    <ul id="camList" class="camList"><li class="sub">定位後顯示</li></ul>
   </section>
 
   <section class="card mapCard wide">

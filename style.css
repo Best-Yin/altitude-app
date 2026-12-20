@@ -24,7 +24,10 @@ h1 { font-size: 20px; margin: 0; letter-spacing: 2px; }
 .hero .row { justify-content: center; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .mid { font-size: 44px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.mid.over { color: var(--danger); }
+.mid.over, .big.over { color: var(--danger); }
+.mid.alt { color: var(--accent); }
+.hero .big { color: var(--text); font-size: 112px; }
+.hero .big.over { color: var(--danger); }
 .coords { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 6px; word-break: break-all; }
 button { font: inherit; color: #06231f; background: var(--accent); border: 0; border-radius: 12px; padding: 12px 20px; font-weight: 700; }
 button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); padding: 6px 12px; font-weight: 500; font-size: 13px; }
@@ -65,11 +68,11 @@ footer { line-height: 1.6; padding: 0 4px; }
   .card { padding: 8px 10px; border-radius: 12px; }
   .hero { text-align: left; }
   .hero .row { justify-content: flex-start; gap: 2px 8px; }
-  .big { font-size: 44px; margin: 0 0 2px; }
+  .hero .big, .big { font-size: 46px; margin: 0 0 2px; }
   .mid { font-size: 32px; }
   .big small, .mid small { font-size: 12px; margin-left: 3px; }
   .label, .sub { font-size: 11px; }
-  #wxMore, #wxTime, #altAcc { display: none; }
+  #wxMore, #wxTime, #altAcc, #wxDesc { display: none; }
   .alert { padding: 6px 10px; gap: 10px; }
   .limit { width: 46px; height: 46px; border-width: 5px; font-size: 18px; }
   .alertText { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
