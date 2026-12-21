@@ -32,6 +32,7 @@ final class TripRecorder {
     final long startWall = System.currentTimeMillis();
     private long firstEl, lastEl, movingMs;
     private double dist;
+    int steps = -1; // counted by the phone's step sensor since the trip began; -1 when unavailable
     private float max = Float.NaN, min = Float.NaN;
     private final JSONArray pts = new JSONArray(); // [seconds since start, lat, lon, km/h, altitude m]
     private double lastLat = 999, lastLon = 999;
@@ -85,6 +86,7 @@ final class TripRecorder {
             if (movingMs > 0) o.put("movingAvgKmh", Math.round(dist / (movingMs / 1000.0) * 36) / 10.0);
             if (!Float.isNaN(max)) o.put("maxKmh", Math.round(max));
             if (!Float.isNaN(min)) o.put("minKmh", Math.round(min));
+            if (steps >= 0) o.put("steps", steps);
             o.put("points", pts);
         } catch (Exception ignored) {
             // values above are always finite
@@ -163,6 +165,7 @@ final class TripRecorder {
                 + "\n平均時速　" + num(o, "avgKmh") + " km/h（全程，含停等）"
                 + "\n行進均速　" + num(o, "movingAvgKmh") + " km/h（不含停等）"
                 + "\n最高時速　" + num(o, "maxKmh") + " km/h"
-                + "\n最低時速　" + num(o, "minKmh") + " km/h（行進中，不計停車）";
+                + "\n最低時速　" + num(o, "minKmh") + " km/h（行進中，不計停車）"
+                + (o.has("steps") ? "\n步數　　　" + o.optInt("steps") + " 步" : "");
     }
 }

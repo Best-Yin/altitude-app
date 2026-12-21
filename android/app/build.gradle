@@ -10,8 +10,8 @@ android {
         applicationId 'app.altimeter.overlay'
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
     }
     // A fixed debug key kept in the repository, so every build can be installed over the previous one.
     signingConfigs {

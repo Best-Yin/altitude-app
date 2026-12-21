@@ -91,6 +91,21 @@ public class OverlayService extends Service implements LocationListener {
     private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
     private TripRecorder trip;
 
+    // Step counter: the sensor reports steps since the phone booted, so the first reading is the trip's zero.
+    private android.hardware.SensorManager sensors;
+    private float stepBase = -1;
+    private final android.hardware.SensorEventListener stepListener = new android.hardware.SensorEventListener() {
+        @Override
+        public void onSensorChanged(android.hardware.SensorEvent e) {
+            if (stepBase < 0) stepBase = e.values[0];
+            if (trip != null) trip.steps = Math.max(0, Math.round(e.values[0] - stepBase));
+        }
+
+        @Override
+        public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+        }
+    };
+
     // How we are travelling, guessed from the sustained speed: shown as a small moving picture.
     private static final int MODE_NONE = 0, MODE_WALK = 1, MODE_BIKE = 2, MODE_CAR = 3, MODE_TRAIN = 4, MODE_PLANE = 5;
     private static final String[] MODE_ICON = {"", "\uD83D\uDEB6", "\uD83D\uDEB4", "\uD83D\uDE97", "\uD83D\uDE84", "\u2708\uFE0F"};
@@ -179,6 +194,13 @@ public class OverlayService extends Service implements LocationListener {
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         trip = new TripRecorder();
         TripRecorder.current = trip;
+        boolean mayCount = Build.VERSION.SDK_INT < 29
+                || checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED;
+        sensors = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        android.hardware.Sensor counter = sensors == null ? null : sensors.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_COUNTER);
+        if (mayCount && counter != null) {
+            sensors.registerListener(stepListener, counter, android.hardware.SensorManager.SENSOR_DELAY_NORMAL);
+        }
         startLocation();
         main.postDelayed(watchdog, 1000);
         return START_STICKY;
@@ -598,6 +620,9 @@ public class OverlayService extends Service implements LocationListener {
         StringBuilder sb = new StringBuilder();
         sb.append("▲ ").append(alt == null ? "--" : String.valueOf(Math.round(alt))).append(" m");
         if (tempOk) sb.append("   ").append(String.format(Locale.US, "%.1f", temperature)).append("°C");
+        if (trip != null && trip.steps >= 0 && (mode == MODE_WALK || mode == MODE_NONE)) {
+            sb.append("\n\uD83D\uDC63 ").append(trip.steps).append(" 步");
+        }
         infoView.setText(sb);
     }
 
@@ -680,6 +705,7 @@ public class OverlayService extends Service implements LocationListener {
         running = false;
         main.removeCallbacks(watchdog);
         if (modeAnim != null) modeAnim.cancel();
+        if (sensors != null) sensors.unregisterListener(stepListener);
         saveTrip();
         tripIo.shutdown(); // lets the final save finish
         if (TripRecorder.current == trip) TripRecorder.current = null;

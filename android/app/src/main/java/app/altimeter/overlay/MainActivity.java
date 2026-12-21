@@ -261,6 +261,13 @@ public class MainActivity extends Activity {
         } else if (!Settings.canDrawOverlays(this)) {
             startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
         } else {
+            // Step counting is optional too: asked once, and the panel starts either way.
+            if (Build.VERSION.SDK_INT >= 29 && !prefs.getBoolean("askedSteps", false)
+                    && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+                prefs.edit().putBoolean("askedSteps", true).apply();
+                requestPermissions(new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, 4);
+                return;
+            }
             // The notification only carries the "close" button; the panel works without it.
             if (!hasNotifications() && !prefs.getBoolean("askedNotif", false)) {
                 prefs.edit().putBoolean("askedNotif", true).apply();
@@ -276,6 +283,10 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == 4) {
+            onToggle(); // carry on to the next step
+            return;
+        }
         if (code == 2 && hasLocation() && Settings.canDrawOverlays(this)) {
             OverlayService.start(this);
             status.postDelayed(this::refresh, 600);
