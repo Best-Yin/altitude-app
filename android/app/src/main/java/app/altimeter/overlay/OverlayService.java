@@ -579,7 +579,7 @@ public class OverlayService extends Service implements LocationListener {
         CameraDb.Hit hit = null;
         updateMode(loc, kmh, nowMs);
         if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading) && mode != MODE_TRAIN && mode != MODE_PLANE) {
-            hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500));
+            hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500), Float.isNaN(speedAvg) ? kmh : speedAvg);
         }
 
         // Section enforcement: entering at the zone's point, then average speed until its length is driven.

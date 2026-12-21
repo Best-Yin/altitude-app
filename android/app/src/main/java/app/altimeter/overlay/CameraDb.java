@@ -18,6 +18,7 @@ final class CameraDb {
         int heading = -1; // travel direction the camera watches, degrees; -1 when unknown
         String address;
         boolean section;  // average-speed (section) enforcement
+        boolean fast;     // on a freeway, expressway or elevated road, judging by the address
         double sectionLen; // metres, read from the kilometre posts in the address; 0 when unknown
     }
 
@@ -47,6 +48,8 @@ final class CameraDb {
             c.address = a.optString(4, "");
             c.section = a.optInt(5, 0) != 0;
             if (c.section) c.sectionLen = sectionLength(c.address);
+            if (c.heading < 0) c.heading = headingFromText(c.address);
+            c.fast = FAST_ROAD.matcher(c.address).find();
             list[i] = c;
         }
         cams = list;
@@ -66,15 +69,40 @@ final class CameraDb {
         return len >= 300 && len <= 15000 ? len : 0;
     }
 
+    private static final java.util.regex.Pattern FAST_ROAD = java.util.regex.Pattern.compile(
+            "國道|快速|高架|台(?:61|62|64|65|66|68|72|74|76|78|82|84|86|88)線");
+    private static final java.util.regex.Pattern A_TO_B = java.util.regex.Pattern.compile("[東西南北]向([東西南北])");
+    private static final java.util.regex.Pattern ONE_WAY = java.util.regex.Pattern.compile(
+            "(?<![東西南北])([東西南北])向(?![東西南北])|往([東西南北])[)）]|(北)上|(南)下");
+
+    /** Travel direction stated in words ("南向北", "北上", "(往南)"); -1 when absent or when it covers both ways. */
+    static int headingFromText(String address) {
+        if (address == null || address.contains("雙向") || address.matches(".*[/／;；及、].*")) return -1;
+        java.util.regex.Matcher m = A_TO_B.matcher(address);
+        String d = null;
+        if (m.find()) {
+            d = m.group(1);
+        } else {
+            m = ONE_WAY.matcher(address);
+            if (m.find()) for (int g = 1; g <= 4 && d == null; g++) d = m.group(g);
+        }
+        if (d == null) return -1;
+        return "北".equals(d) ? 0 : "東".equals(d) ? 90 : "南".equals(d) ? 180 : 270;
+    }
+
     int size() {
         return cams.length;
     }
 
     /**
-     * The nearest camera within maxDist metres that lies ahead on our course and, when its direction is known,
+     * The nearest camera within maxDist metres that lies on the road ahead and, when its direction is known,
      * watches the way we are travelling. Null when there is none.
+     *
+     * "On the road ahead" means close to the line we are driving along, so cameras on parallel or crossing
+     * roads are left out. Cameras on freeways and elevated roads are left out while our sustained speed
+     * (avgKmh) is far below their limit: we are then most likely on the street beside or beneath them.
      */
-    Hit ahead(double lat, double lon, float heading, double maxDist) {
+    Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh) {
         double dLat = maxDist / 111000.0;
         double dLon = dLat / Math.cos(Math.toRadians(lat));
         Hit best = null;
@@ -82,7 +110,10 @@ final class CameraDb {
             if (Math.abs(c.lat - lat) > dLat || Math.abs(c.lon - lon) > dLon) continue;
             double d = distance(lat, lon, c.lat, c.lon);
             if (d > maxDist || (best != null && d >= best.distance)) continue;
-            if (angleDiff(heading, bearing(lat, lon, c.lat, c.lon)) > 50) continue;
+            double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
+            if (off >= 90) continue; // behind us
+            if (off > 20 && d * Math.sin(Math.toRadians(off)) > 40) continue; // not on our road
+            if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) continue;
             if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
             best = new Hit();
             best.cam = c;
