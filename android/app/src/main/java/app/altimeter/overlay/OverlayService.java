@@ -607,7 +607,7 @@ public class OverlayService extends Service implements LocationListener {
         if (hit != null) {
             over = kmh > hit.cam.limit;
             limitView.setText(String.valueOf(hit.cam.limit));
-            alertDistView.setText((hit.cam.section ? "區間起點 " : "固定照相 ") + CameraDb.formatDistance(hit.distance));
+            alertDistView.setText(hit.cam.kind + (hit.cam.section ? "區間起點" : "照相") + "\n" + CameraDb.formatDistance(hit.distance));
             alertRow.setVisibility(View.VISIBLE);
             panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
             announce(hit);
@@ -691,7 +691,7 @@ public class OverlayService extends Service implements LocationListener {
         Long last = warned.get(hit.cam);
         if (last != null && now - last < 3 * 60_000L) return;
         warned.put(hit.cam, now);
-        say("前方" + CameraDb.formatDistance(hit.distance) + (hit.cam.section ? "區間測速起點" : "固定式測速照相") + "，速限" + hit.cam.limit);
+        say("前方" + CameraDb.formatDistance(hit.distance) + hit.cam.kind + (hit.cam.section ? "區間測速起點" : "測速照相") + "，速限" + hit.cam.limit);
     }
 
     private void say(String msg) {

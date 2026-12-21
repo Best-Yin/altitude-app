@@ -18,6 +18,7 @@ final class CameraDb {
         int heading = -1; // travel direction the camera watches, degrees; -1 when unknown
         String address;
         boolean section;  // average-speed (section) enforcement
+        String kind;      // which sort of road it stands on, in words, for the warning
         boolean mainline; // on a national freeway's own lanes, not a ramp
         boolean fast;     // on a freeway, expressway or elevated road, judging by the address
         double sectionLen; // metres, read from the kilometre posts in the address; 0 when unknown
@@ -51,6 +52,7 @@ final class CameraDb {
             if (c.section) c.sectionLen = sectionLength(c.address);
             if (c.heading < 0) c.heading = headingFromText(c.address);
             c.fast = FAST_ROAD.matcher(c.address).find();
+            c.kind = kindOf(c.address);
             c.mainline = c.address.contains("國道") && !c.address.contains("匝道") && !c.address.contains("交流道");
             list[i] = c;
         }
@@ -90,6 +92,18 @@ final class CameraDb {
         }
         if (d == null) return -1;
         return "北".equals(d) ? 0 : "東".equals(d) ? 90 : "南".equals(d) ? 180 : 270;
+    }
+
+    /** The sort of road, read from the address. Shown and spoken so a camera on another level can be told apart. */
+    static String kindOf(String a) {
+        if (a == null) return "平面道路";
+        if (a.matches(".*(高架下|高架橋下|橋下|下方|下橋|平面).*")) return "高架橋下";
+        if (a.contains("匝道") || a.contains("交流道")) return "匝道";
+        if (a.contains("國道")) return "高速公路";
+        if (a.contains("隧道")) return "隧道";
+        if (a.contains("高架")) return "高架道路";
+        if (FAST_ROAD.matcher(a).find()) return "快速道路";
+        return "平面道路";
     }
 
     int size() {
