@@ -101,6 +101,7 @@ final class CameraDb {
      * "On the road ahead" means close to the line we are driving along, so cameras on parallel or crossing
      * roads are left out. Cameras on freeways and elevated roads are left out while our sustained speed
      * (avgKmh) is far below their limit: we are then most likely on the street beside or beneath them.
+     * Likewise low-limit street cameras are left out while we hold a speed far above their limit.
      */
     Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh) {
         double dLat = maxDist / 111000.0;
@@ -114,6 +115,8 @@ final class CameraDb {
             if (off >= 90) continue; // behind us
             if (off > 20 && d * Math.sin(Math.toRadians(off)) > 40) continue; // not on our road
             if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) continue;
+            // The reverse: holding freeway speed, a 40-60 km/h street camera belongs to a road beside or below.
+            if (!c.fast && c.limit <= 60 && avgKmh >= c.limit + 35) continue;
             if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
             best = new Hit();
             best.cam = c;
