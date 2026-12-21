@@ -246,7 +246,7 @@ public class OverlayService extends Service implements LocationListener {
                 new Intent(this, OverlayService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("高度儀懸浮視窗執行中")
+                .setContentTitle("B Speed 執行中")
                 .setContentText("顯示時速、海拔、氣溫與測速提醒")
                 .setContentIntent(open)
                 .setOngoing(true)

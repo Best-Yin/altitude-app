@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         col.setPadding(pad, pad * 2, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("高度儀懸浮視窗");
+        title.setText("B Speed");
         title.setTextSize(26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
@@ -174,7 +174,7 @@ public class MainActivity extends Activity {
                 } else {
                     runOnUiThread(() -> updateStatus.setText("發現新版 " + r.name + "，下載中…"));
                     Updater.downloadAndInstall(getApplicationContext(), r);
-                    msg = "新版 " + r.name + " 已下載，安裝中…（安裝完成後請重新開啟高度儀）";
+                    msg = "新版 " + r.name + " 已下載，安裝中…（安裝完成後請重新開啟 B Speed）";
                 }
             } catch (Exception e) {
                 msg = manual ? "無法檢查更新，請確認網路後再試。" : null;
