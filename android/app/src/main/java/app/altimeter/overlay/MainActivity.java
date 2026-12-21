@@ -1,300 +1,217 @@
 package app.altimeter.overlay;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
-import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
 
-/** Control panel: grants the permissions one by one, then starts or stops the floating panel. */
+/**
+ * The app's own page: a full-screen dashboard with the same figures as the floating window, plus this trip's
+ * statistics. Settings and the first-run guide live on their own pages.
+ */
 public class MainActivity extends Activity {
 
-    private static final int[] DISTANCES = {300, 500, 1000};
-    private static final String[] DISTANCE_LABELS = {"300 公尺", "500 公尺", "1 公里"};
-    private static final String[] SIZE_LABELS = {"小", "中", "大"};
+    private static final int BG = 0xFF0B1220, TEXT = 0xFFEEF3FB, DIM = 0xFF9FB0CC, ACCENT = 0xFF4FD1C5, DANGER = 0xFFFF6B6B;
 
     private SharedPreferences prefs;
-    private TextView status;
-    private Button toggle, update;
-    private TextView updateStatus, tripNow;
-    private final Runnable tripTick = new Runnable() {
-        @Override
-        public void run() {
-            TripRecorder t = TripRecorder.current;
-            tripNow.setText(t == null ? "本次行程：懸浮視窗未啟動。關閉視窗時會自動存成一筆紀錄。"
-                    : "本次行程（進行中）\n" + TripRecorder.summary(t.toJson()));
-            tripNow.postDelayed(this, 2000);
-        }
-    };
+    private LinearLayout alertRow;
+    private TextView speed, info, mode, limit, alertText, tripView, updateStatus;
     private boolean updating;
     private long lastCheck;
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            render();
+            speed.postDelayed(this, 500);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences(OverlayService.PREFS, MODE_PRIVATE);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        int pad = dp(20);
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG);
         col.setPadding(pad, pad * 2, pad, pad);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        TextView title = new TextView(this);
-        title.setText("B Speed");
-        title.setTextSize(26);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        col.addView(title);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("B Speed", 22, TEXT, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mode = text("", 30, TEXT, false);
+        mode.setPadding(0, 0, dp(12), 0);
+        top.addView(mode);
+        TextView gear = text("⚙", 28, DIM, false);
+        gear.setContentDescription("設定");
+        gear.setPadding(dp(8), 0, 0, 0);
+        gear.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        top.addView(gear);
+        col.addView(top, wide(0));
 
-        TextView intro = label("在 Google 地圖等任何 App 上方顯示時速、海拔、氣溫，接近測速照相時提醒。視窗可用手指拖曳到任何位置。");
-        col.addView(intro);
+        // Camera warning, as in the floating window.
+        alertRow = new LinearLayout(this);
+        alertRow.setGravity(Gravity.CENTER_VERTICAL);
+        alertRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable alertBg = new GradientDrawable();
+        alertBg.setCornerRadius(dp(14));
+        alertBg.setColor(0xFF7A4A00);
+        alertRow.setBackground(alertBg);
+        limit = text("", 22, Color.BLACK, true);
+        limit.setGravity(Gravity.CENTER);
+        GradientDrawable sign = new GradientDrawable();
+        sign.setShape(GradientDrawable.OVAL);
+        sign.setColor(Color.WHITE);
+        sign.setStroke(dp(5), 0xFFE0242B);
+        limit.setBackground(sign);
+        alertRow.addView(limit, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        alertText = text("", 20, Color.WHITE, true);
+        alertText.setPadding(dp(12), 0, 0, 0);
+        alertRow.addView(alertText);
+        alertRow.setVisibility(View.INVISIBLE);
+        col.addView(alertRow, wide(pad));
 
-        status = label("");
-        status.setPadding(0, pad, 0, pad / 2);
-        col.addView(status);
+        speed = text("--", 120, TEXT, true);
+        speed.setGravity(Gravity.CENTER);
+        speed.setIncludeFontPadding(false);
+        col.addView(speed, wide(pad / 2));
+        TextView unit = text("km/h", 18, DIM, false);
+        unit.setGravity(Gravity.CENTER);
+        col.addView(unit, wide(0));
 
-        toggle = new Button(this);
-        toggle.setTextSize(18);
-        toggle.setOnClickListener(v -> onToggle());
-        col.addView(toggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        info = text("", 24, ACCENT, true);
+        info.setGravity(Gravity.CENTER);
+        col.addView(info, wide(pad / 2));
 
-        Button maps = new Button(this);
-        maps.setText("開啟 Google 地圖");
-        maps.setOnClickListener(v -> openMaps());
-        col.addView(maps, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        tripView = text("", 15, DIM, false);
+        tripView.setLineSpacing(0, 1.3f);
+        col.addView(tripView, wide(pad));
 
-        Switch voice = new Switch(this);
-        voice.setText("語音提醒");
-        voice.setTextSize(16);
-        voice.setPadding(0, pad, 0, pad / 2);
-        voice.setChecked(prefs.getBoolean("voice", true));
-        voice.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("voice", on).apply());
-        col.addView(voice);
+        updateStatus = text("", 13, ACCENT, false);
+        updateStatus.setVisibility(View.GONE);
+        col.addView(updateStatus, wide(pad / 2));
 
-        col.addView(label("提醒距離"));
-        int distIndex = 1;
-        for (int i = 0; i < DISTANCES.length; i++) if (DISTANCES[i] == prefs.getInt("alertDist", 500)) distIndex = i;
-        col.addView(spinner(DISTANCE_LABELS, distIndex, i -> prefs.edit().putInt("alertDist", DISTANCES[i]).apply()));
-
-        col.addView(label("視窗大小（變更後請關閉再重新啟動懸浮視窗）"));
-        col.addView(spinner(SIZE_LABELS, prefs.getInt("size", 1), i -> prefs.edit().putInt("size", i).apply()));
-
-        col.addView(label("視窗透明度（變更後請關閉再重新啟動懸浮視窗）"));
-        col.addView(spinner(new String[]{"不透明", "半透明", "高透明"}, prefs.getInt("alpha", 1), i -> prefs.edit().putInt("alpha", i).apply()));
-
-        Button trips = new Button(this);
-        trips.setText("行程紀錄");
-        trips.setOnClickListener(v -> startActivity(new Intent(this, TripActivity.class)));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = pad;
-        col.addView(trips, tlp);
-        tripNow = label("");
-        tripNow.setTextSize(13);
-        col.addView(tripNow);
-
-        update = new Button(this);
-        update.setText("檢查更新");
-        update.setOnClickListener(v -> checkUpdate(true));
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.topMargin = pad;
-        col.addView(update, ulp);
-        updateStatus = label("目前版本 " + Updater.installedName(this) + "。開啟本頁時會自動檢查並安裝新版。");
-        updateStatus.setTextSize(13);
-        col.addView(updateStatus);
-
-        TextView note = label("測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式。"
-                + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。");
-        note.setPadding(0, pad, 0, 0);
-        note.setTextSize(12);
-        col.addView(note);
+        col.addView(button("開啟 Google 地圖", v -> openMaps()), wide(pad));
+        LinearLayout row = new LinearLayout(this);
+        row.addView(button("行程紀錄", v -> startActivity(new Intent(this, TripActivity.class))),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(button("結束", v -> {
+            OverlayService.stop(this);
+            OverlayService.running = false;
+            finish();
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        col.addView(row, wide(0));
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(col);
         setContentView(scroll);
-        onInstallResult(getIntent());
+        onIntent(getIntent());
     }
 
-    // ---------- self-update ----------
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        onInstallResult(intent);
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    /** The system installer reports back here: either it needs the user's confirmation, or it finished. */
-    private void onInstallResult(Intent intent) {
-        if (intent == null || !Updater.ACTION_INSTALL_RESULT.equals(intent.getAction())) return;
-        if (Updater.token == 0 || intent.getLongExtra(Updater.EXTRA_TOKEN, 0) != Updater.token) return;
-        int st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-        if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = Build.VERSION.SDK_INT >= 33
-                    ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
-                    : (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                try {
-                    startActivity(confirm);
-                    updateStatus.setText("請在系統畫面按「更新」完成安裝。");
-                } catch (RuntimeException e) {
-                    updateStatus.setText("無法開啟安裝畫面。");
-                }
-            }
-        } else if (st != PackageInstaller.STATUS_SUCCESS) {
-            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            updateStatus.setText("更新未完成" + (msg == null ? "" : "（" + msg + "）") + "，可再按「檢查更新」。");
-        }
-        intent.setAction(null); // handle once
-    }
-
-    private void checkUpdate(boolean manual) {
-        long now = System.currentTimeMillis();
-        if (updating || (!manual && now - lastCheck < 10 * 60_000L)) return;
-        updating = true;
-        lastCheck = now;
-        if (manual) updateStatus.setText("檢查中…");
-        final int mine = Updater.installedCode(this);
-        new Thread(() -> {
-            String msg;
-            try {
-                Updater.Release r = Updater.latest();
-                if (r.code <= mine) {
-                    msg = "目前版本 " + Updater.installedName(this) + "，已是最新。";
-                } else {
-                    runOnUiThread(() -> updateStatus.setText("發現新版 " + r.name + "，下載中…"));
-                    Updater.downloadAndInstall(getApplicationContext(), r);
-                    msg = "新版 " + r.name + " 已下載，安裝中…（安裝完成後請重新開啟 B Speed）";
-                }
-            } catch (Exception e) {
-                msg = manual ? "無法檢查更新，請確認網路後再試。" : null;
-            }
-            final String m = msg;
-            runOnUiThread(() -> {
-                updating = false;
-                if (m != null) updateStatus.setText(m);
-            });
-        }).start();
-    }
-
-    private TextView label(String s) {
+    private TextView text(String s, float size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(15);
-        t.setPadding(0, 12, 0, 6);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
 
-    private interface OnPick {
-        void pick(int index);
+    private Button button(String s, View.OnClickListener on) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(s);
+        b.setOnClickListener(on);
+        return b;
     }
 
-    private Spinner spinner(String[] items, int selected, OnPick onPick) {
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
-        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        sp.setAdapter(ad);
-        sp.setSelection(Math.max(0, Math.min(items.length - 1, selected)));
-        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                onPick.pick(position);
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-        return sp;
+    private LinearLayout.LayoutParams wide(int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.topMargin = top;
+        return p;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refresh();
+        // The guide and the permission steps appear only the first time, or when a required permission is missing.
+        if (!prefs.getBoolean("setupDone", false) || !Perms.ready(this)) {
+            startActivity(new Intent(this, SetupActivity.class));
+            finish();
+            return;
+        }
+        if (!OverlayService.running) {
+            try {
+                OverlayService.start(this);
+            } catch (RuntimeException ignored) {
+                // the system refused the start; the page then shows no figures
+            }
+        }
+        OverlayService.setDashboardVisible(true);
+        speed.removeCallbacks(tick);
+        tick.run();
         checkUpdate(false);
-        tripNow.removeCallbacks(tripTick);
-        tripTick.run();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        tripNow.removeCallbacks(tripTick);
+        speed.removeCallbacks(tick);
+        OverlayService.setDashboardVisible(false);
     }
 
-    private boolean hasLocation() {
-        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private boolean hasNotifications() {
-        return Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void refresh() {
-        boolean overlay = Settings.canDrawOverlays(this);
-        status.setText((hasLocation() ? "✓" : "✗") + " 位置權限\n"
-                + (overlay ? "✓" : "✗") + " 顯示在其他應用程式上層\n"
-                + (OverlayService.running ? "懸浮視窗：執行中" : "懸浮視窗：未啟動"));
-        if (OverlayService.running) toggle.setText("關閉懸浮視窗");
-        else if (!hasLocation()) toggle.setText("第 1 步：允許位置權限");
-        else if (!overlay) toggle.setText("第 2 步：允許顯示在其他 App 上層");
-        else toggle.setText("啟動懸浮視窗");
-    }
-
-    private void onToggle() {
-        if (OverlayService.running) {
-            OverlayService.stop(this);
-            OverlayService.running = false;
-        } else if (!hasLocation()) {
-            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
-        } else if (!Settings.canDrawOverlays(this)) {
-            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+    private void render() {
+        OverlayService s = OverlayService.instance;
+        if (s == null) {
+            speed.setText("--");
+            speed.setTextColor(TEXT);
+            info.setText(OverlayService.running ? "啟動中…" : "已結束");
+            mode.setText("");
+            alertRow.setVisibility(View.INVISIBLE);
         } else {
-            // Step counting is optional too: asked once, and the panel starts either way.
-            if (Build.VERSION.SDK_INT >= 29 && !prefs.getBoolean("askedSteps", false)
-                    && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
-                prefs.edit().putBoolean("askedSteps", true).apply();
-                requestPermissions(new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, 4);
-                return;
+            OverlayService.setDashboardVisible(true); // the window may have been created after this page opened
+            speed.setText(s.speedText());
+            speed.setTextColor(s.speeding() ? DANGER : TEXT);
+            info.setText(s.infoText());
+            mode.setText(s.modeText());
+            if (s.alerting()) {
+                limit.setText(s.alertLimit());
+                alertText.setText(s.alertText());
+                ((GradientDrawable) alertRow.getBackground()).setColor(s.speeding() ? 0xFFA01216 : 0xFF7A4A00);
+                alertRow.setVisibility(View.VISIBLE);
+            } else {
+                alertRow.setVisibility(View.INVISIBLE);
             }
-            // The notification only carries the "close" button; the panel works without it.
-            if (!hasNotifications() && !prefs.getBoolean("askedNotif", false)) {
-                prefs.edit().putBoolean("askedNotif", true).apply();
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
-                return;
-            }
-            OverlayService.start(this);
-            status.postDelayed(this::refresh, 600);
         }
-        refresh();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        if (code == 4) {
-            onToggle(); // carry on to the next step
-            return;
-        }
-        if (code == 2 && hasLocation() && Settings.canDrawOverlays(this)) {
-            OverlayService.start(this);
-            status.postDelayed(this::refresh, 600);
-        }
-        refresh();
+        TripRecorder t = TripRecorder.current;
+        tripView.setText(t == null ? "" : "本次行程\n" + TripRecorder.summary(t.toJson()));
     }
 
     private void openMaps() {
@@ -305,5 +222,83 @@ public class MainActivity extends Activity {
         } catch (RuntimeException ignored) {
             // no app can open it
         }
+    }
+
+    // ---------- self-update: silent unless there is something to tell ----------
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        onIntent(intent);
+    }
+
+    private void onIntent(Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra("checkUpdate", false)) {
+            intent.removeExtra("checkUpdate");
+            checkUpdate(true);
+        }
+        onInstallResult(intent);
+    }
+
+    private void say(String msg) {
+        updateStatus.setText(msg);
+        updateStatus.setVisibility(View.VISIBLE);
+    }
+
+    /** The system installer reports back here: either it needs the user's confirmation, or it finished. */
+    private void onInstallResult(Intent intent) {
+        if (!Updater.ACTION_INSTALL_RESULT.equals(intent.getAction())) return;
+        if (Updater.token == 0 || intent.getLongExtra(Updater.EXTRA_TOKEN, 0) != Updater.token) return;
+        int st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = Build.VERSION.SDK_INT >= 33
+                    ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
+                    : (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                try {
+                    startActivity(confirm);
+                    say("請在系統畫面按「更新」完成安裝。");
+                } catch (RuntimeException e) {
+                    say("無法開啟安裝畫面。");
+                }
+            }
+        } else if (st != PackageInstaller.STATUS_SUCCESS) {
+            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            say("更新未完成" + (msg == null ? "" : "（" + msg + "）") + "，可到設定再按「檢查更新」。");
+        }
+        intent.setAction(null); // handle once
+    }
+
+    private void checkUpdate(boolean manual) {
+        long now = System.currentTimeMillis();
+        if (updating || (!manual && now - lastCheck < 10 * 60_000L)) return;
+        // Installing restarts the app, so never do it unasked while on the move.
+        TripRecorder trip = TripRecorder.current;
+        if (!manual && trip != null && trip.moving()) return;
+        updating = true;
+        lastCheck = now;
+        if (manual) say("檢查更新中…");
+        final int mine = Updater.installedCode(this);
+        new Thread(() -> {
+            String msg;
+            try {
+                Updater.Release r = Updater.latest();
+                if (r.code <= mine) {
+                    msg = manual ? "目前版本 " + Updater.installedName(this) + "，已是最新。" : null;
+                } else {
+                    runOnUiThread(() -> say("發現新版 " + r.name + "，下載中…"));
+                    Updater.downloadAndInstall(getApplicationContext(), r);
+                    msg = "新版 " + r.name + " 已下載，安裝中…（安裝完成後請重新開啟 B Speed）";
+                }
+            } catch (Exception e) {
+                msg = manual ? "無法檢查更新，請確認網路後再試。" : null;
+            }
+            final String m = msg;
+            runOnUiThread(() -> {
+                updating = false;
+                if (m != null) say(m);
+            });
+        }).start();
     }
 }

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">B Speed</string>
+    <string name="maps_link_label">B Speed：Google 地圖連動</string>
+    <string name="maps_link_description">開啟 Google 地圖時自動帶出 B Speed 懸浮視窗。只偵測目前在前景的是哪個 App，不讀取畫面內容。</string>
 </resources>

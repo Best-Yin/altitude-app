@@ -30,6 +30,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -175,6 +176,7 @@ public class OverlayService extends Service implements LocationListener {
         }
         started = true;
         running = true;
+        instance = this;
 
         io.execute(() -> {
             try {
@@ -298,17 +300,22 @@ public class OverlayService extends Service implements LocationListener {
         return t;
     }
 
+    private LinearLayout col;
+    private TextView unitView, closeView;
+    private GradientDrawable signBg;
+    private float scale = 1f;
+
     private void showPanel() {
-        float s = prefs.getInt("size", 1) == 0 ? 0.8f : prefs.getInt("size", 1) == 2 ? 1.3f : 1f;
+        // Size: pinch the window with two fingers. Older versions had three fixed sizes.
+        float old = prefs.getInt("size", 1) == 0 ? 0.8f : prefs.getInt("size", 1) == 2 ? 1.3f : 1f;
+        scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prefs.getFloat("scale", old)));
 
         int[] alphas = {0xE6, 0x8C, 0x40}; // solid, half, mostly see-through
         panelColor = (alphas[Math.max(0, Math.min(2, prefs.getInt("alpha", 1)))] << 24) | (COLOR_PANEL & 0xFFFFFF);
         panel = new FrameLayout(this);
-        LinearLayout col = new LinearLayout(this);
+        col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(10 * s), dp(8 * s), dp(34 * s), dp(8 * s)); // room on the right for the close button
         panelBg = new GradientDrawable();
-        panelBg.setCornerRadius(dp(14 * s));
         panelBg.setColor(panelColor);
         panelBg.setStroke(dp(1), 0x66FFFFFF);
         panel.setBackground(panelBg);
@@ -318,60 +325,54 @@ public class OverlayService extends Service implements LocationListener {
         alertRow.setOrientation(LinearLayout.HORIZONTAL);
         alertRow.setGravity(Gravity.CENTER_VERTICAL);
         alertRow.setVisibility(View.GONE);
-        limitView = text(15 * s, Color.BLACK, true);
+        limitView = text(15, Color.BLACK, true);
         limitView.setShadowLayer(0, 0, 0, 0);
         limitView.setGravity(Gravity.CENTER);
-        GradientDrawable sign = new GradientDrawable();
-        sign.setShape(GradientDrawable.OVAL);
-        sign.setColor(Color.WHITE);
-        sign.setStroke(dp(4 * s), 0xFFE0242B);
-        limitView.setBackground(sign);
-        alertRow.addView(limitView, new LinearLayout.LayoutParams(dp(38 * s), dp(38 * s)));
-        alertDistView = text(15 * s, Color.WHITE, true);
-        alertDistView.setPadding(dp(8 * s), 0, 0, 0);
+        signBg = new GradientDrawable();
+        signBg.setShape(GradientDrawable.OVAL);
+        signBg.setColor(Color.WHITE);
+        limitView.setBackground(signBg);
+        alertRow.addView(limitView, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        alertDistView = text(15, Color.WHITE, true);
         alertRow.addView(alertDistView);
         col.addView(alertRow);
 
         LinearLayout speedRow = new LinearLayout(this);
         speedRow.setOrientation(LinearLayout.HORIZONTAL);
         speedRow.setGravity(Gravity.BOTTOM);
-        speedView = text(40 * s, COLOR_TEXT, true);
+        speedView = text(40, COLOR_TEXT, true);
         speedView.setText("--");
         speedRow.addView(speedView);
-        TextView unit = text(12 * s, COLOR_DIM, false);
-        unit.setText(" km/h");
-        unit.setPadding(0, 0, 0, dp(6 * s));
-        speedRow.addView(unit);
+        unitView = text(12, COLOR_DIM, false);
+        unitView.setText(" km/h");
+        speedRow.addView(unitView);
         col.addView(speedRow);
 
-        infoView = text(14 * s, COLOR_ACCENT, true);
+        infoView = text(14, COLOR_ACCENT, true);
         infoView.setText("定位中…");
         col.addView(infoView);
         panel.addView(col);
 
         // Close button, top right. A tap closes the window and stops the service.
-        TextView close = text(17 * s, COLOR_TEXT, true);
-        close.setText("✕");
-        close.setGravity(Gravity.CENTER);
+        closeView = text(17, COLOR_TEXT, true);
+        closeView.setText("✕");
+        closeView.setGravity(Gravity.CENTER);
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setShape(GradientDrawable.OVAL);
         closeBg.setColor(0x55FFFFFF);
-        close.setBackground(closeBg);
-        close.setContentDescription("關閉懸浮視窗");
-        close.setOnClickListener(v -> stopSelf());
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(28 * s), dp(28 * s), Gravity.TOP | Gravity.END);
-        clp.setMargins(0, dp(4 * s), dp(4 * s), 0);
-        panel.addView(close, clp);
+        closeView.setBackground(closeBg);
+        closeView.setContentDescription("關閉懸浮視窗");
+        closeView.setOnClickListener(v -> stopSelf());
+        panel.addView(closeView, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP | Gravity.END));
 
         // Travel-mode picture under the close button.
-        modeView = text(20 * s, COLOR_TEXT, false);
+        modeView = text(20, COLOR_TEXT, false);
         modeView.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(dp(30 * s), dp(30 * s), Gravity.TOP | Gravity.END);
-        mlp.setMargins(0, dp(36 * s), dp(3 * s), 0);
-        panel.addView(modeView, mlp);
-        modeAnim = android.animation.ObjectAnimator.ofFloat(modeView, "translationY", 0f, -dp(4 * s));
+        panel.addView(modeView, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP | Gravity.END));
+        modeAnim = android.animation.ObjectAnimator.ofFloat(modeView, "translationY", 0f, -dp(4));
         modeAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
         modeAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        applyScale();
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         lp = new WindowManager.LayoutParams(
@@ -383,6 +384,7 @@ public class OverlayService extends Service implements LocationListener {
         lp.x = prefs.getInt("x", dp(12));
         lp.y = prefs.getInt("y", dp(120));
         panel.setOnTouchListener(new DragListener());
+        if (dashboardVisible) panel.setVisibility(View.GONE);
         try {
             wm.addView(panel, lp);
         } catch (RuntimeException e) { // overlay permission was withdrawn
@@ -391,10 +393,53 @@ public class OverlayService extends Service implements LocationListener {
         }
     }
 
-    /** Drag to move; the position is remembered. */
+    private static final float MIN_SCALE = 0.6f, MAX_SCALE = 3f;
+
+    /** Every size in the window follows one factor, so a pinch resizes the whole thing. */
+    private void applyScale() {
+        float s = scale;
+        col.setPadding(dp(10 * s), dp(8 * s), dp(34 * s), dp(8 * s)); // room on the right for the close button
+        panelBg.setCornerRadius(dp(14 * s));
+        size(limitView, 15 * s);
+        signBg.setStroke(dp(4 * s), 0xFFE0242B);
+        box(limitView, 38 * s, 0, 0);
+        size(alertDistView, 15 * s);
+        alertDistView.setPadding(dp(8 * s), 0, 0, 0);
+        size(speedView, 40 * s);
+        size(unitView, 12 * s);
+        unitView.setPadding(0, 0, 0, dp(6 * s));
+        size(infoView, 14 * s);
+        size(closeView, 17 * s);
+        box(closeView, 28 * s, 4 * s, 4 * s);
+        size(modeView, 20 * s);
+        box(modeView, 30 * s, 36 * s, 3 * s);
+        boolean bobbing = modeAnim.isStarted();
+        modeAnim.cancel();
+        modeAnim.setFloatValues(0f, -dp(4 * s));
+        modeView.setTranslationY(0);
+        if (bobbing) modeAnim.start();
+    }
+
+    private static void size(TextView t, float dp) {
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, dp);
+    }
+
+    private void box(View v, float sideDp, float topDp, float endDp) {
+        ViewGroup.MarginLayoutParams p = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
+        p.width = p.height = dp(sideDp);
+        p.setMargins(0, dp(topDp), dp(endDp), 0);
+        v.setLayoutParams(p);
+    }
+
+    /** One finger drags the window; two fingers pinch it bigger or smaller. Both are remembered. */
     private final class DragListener implements View.OnTouchListener {
         private int startX, startY;
-        private float downX, downY;
+        private float downX, downY, pinchSpan, pinchScale;
+        private boolean pinching;
+
+        private float span(MotionEvent e) {
+            return (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
+        }
 
         @Override
         public boolean onTouch(View v, MotionEvent e) {
@@ -404,8 +449,26 @@ public class OverlayService extends Service implements LocationListener {
                     startY = lp.y;
                     downX = e.getRawX();
                     downY = e.getRawY();
+                    pinching = false;
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (e.getPointerCount() == 2) {
+                        pinching = true;
+                        pinchSpan = Math.max(span(e), dp(20));
+                        pinchScale = scale;
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE:
+                    if (pinching) {
+                        if (e.getPointerCount() >= 2) {
+                            float next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, pinchScale * span(e) / pinchSpan));
+                            if (Math.abs(next - scale) >= 0.02f) {
+                                scale = next;
+                                applyScale();
+                            }
+                        }
+                        return true; // no dragging until every finger is lifted
+                    }
                     lp.x = startX + Math.round(e.getRawX() - downX);
                     lp.y = startY + Math.round(e.getRawY() - downY);
                     try {
@@ -416,13 +479,34 @@ public class OverlayService extends Service implements LocationListener {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply();
+                    prefs.edit().putInt("x", lp.x).putInt("y", lp.y).putFloat("scale", scale).apply();
                     return true;
                 default:
-                    return false;
+                    return true;
             }
         }
     }
+
+    // ---------- the app's own page mirrors this window ----------
+
+    /** The running service, for the app's own page to read from. Main thread only. */
+    static OverlayService instance;
+    private static boolean dashboardVisible;
+
+    /** While the app's own page is on screen it shows the same figures, so the floating window steps aside. */
+    static void setDashboardVisible(boolean visible) {
+        dashboardVisible = visible;
+        OverlayService s = instance;
+        if (s != null && s.panel != null) s.panel.setVisibility(visible ? View.GONE : View.VISIBLE);
+    }
+
+    CharSequence speedText() { return speedView == null ? "--" : speedView.getText(); }
+    CharSequence infoText() { return infoView == null ? "" : infoView.getText(); }
+    CharSequence modeText() { return modeView == null ? "" : modeView.getText(); }
+    boolean speeding() { return speedView != null && speedView.getCurrentTextColor() == COLOR_DANGER; }
+    boolean alerting() { return alertRow != null && alertRow.getVisibility() == View.VISIBLE; }
+    CharSequence alertLimit() { return limitView == null ? "" : limitView.getText(); }
+    CharSequence alertText() { return alertDistView == null ? "" : alertDistView.getText(); }
 
     // ---------- location ----------
 
@@ -708,6 +792,7 @@ public class OverlayService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         running = false;
+        if (instance == this) instance = null;
         main.removeCallbacks(watchdog);
         if (modeAnim != null) modeAnim.cancel();
         if (sensors != null) sensors.unregisterListener(stepListener);

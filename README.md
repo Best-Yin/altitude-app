@@ -14,3 +14,5 @@
 - 建置：`cd android && gradle assembleDebug`（需 Android SDK 34）。
 - 已建置的 APK 放在 `download/altitude-overlay.apk`，為 debug 簽章。
 - 自動更新：App 開啟時讀取 `download/version.json`，版本較新就下載並安裝 APK。發佈新版時要同時更新 `versionCode`、APK 與 `version.json`。
+- 頁面：`MainActivity` 是主畫面（儀表板），`SetupActivity` 是首次使用說明與權限步驟，`SettingsActivity` 是設定，`TripActivity` 是行程紀錄。
+- Google 地圖連動：`MapsWatcher`（無障礙服務，只偵測前景 App，不讀取畫面內容）在 Google 地圖到前景時啟動懸浮視窗。

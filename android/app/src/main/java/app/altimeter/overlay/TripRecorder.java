@@ -45,7 +45,8 @@ final class TripRecorder {
         lastEl = nowEl;
         dist += step;
         boolean trusted = !Float.isNaN(kmh) && (!loc.hasAccuracy() || loc.getAccuracy() <= 30f);
-        if (trusted && kmh >= MOVING_KMH) {
+        movingNow = trusted && kmh >= MOVING_KMH;
+        if (movingNow) {
             movingMs += dt;
             if (Float.isNaN(max) || kmh > max) max = kmh;
             if (Float.isNaN(min) || kmh < min) min = kmh;
@@ -68,6 +69,13 @@ final class TripRecorder {
             lastLon = loc.getLongitude();
             lastPtEl = nowEl;
         }
+    }
+
+    private boolean movingNow;
+
+    /** Whether the last fix showed us on the move. */
+    boolean moving() {
+        return movingNow;
     }
 
     boolean worthKeeping() {
