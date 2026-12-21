@@ -84,6 +84,13 @@ public class OverlayService extends Service implements LocationListener {
     private Location prevFix;
     private long lastFixAt, lastGpsAt; // SystemClock.elapsedRealtime()
     private boolean altBusy;
+
+    // Section (average-speed) enforcement: set while driving through a zone.
+    private static final double SECTION_ENTER_M = 120;     // this close to the zone's point counts as entering
+    private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
+    private CameraDb.Camera section;
+    private double sectionDist; // metres driven since entering
+    private long sectionStart;  // SystemClock.elapsedRealtime()
     private Object altConverter; // android.location.altitude.AltitudeConverter, API 34+; used on altIo only
     private final Runnable watchdog = new Runnable() {
         @Override
@@ -91,8 +98,10 @@ public class OverlayService extends Service implements LocationListener {
             if (panel != null && lastFixAt != 0 && SystemClock.elapsedRealtime() - lastFixAt > STALE_MS) {
                 speedView.setText("--");
                 speedView.setTextColor(COLOR_TEXT);
-                alertRow.setVisibility(View.GONE);
-                panelBg.setColor(COLOR_PANEL);
+                if (section == null) {
+                    alertRow.setVisibility(View.GONE);
+                    panelBg.setColor(COLOR_PANEL);
+                }
                 prevFix = null;
             }
             main.postDelayed(this, 1000);
@@ -270,7 +279,7 @@ public class OverlayService extends Service implements LocationListener {
         sign.setStroke(dp(4 * s), 0xFFE0242B);
         limitView.setBackground(sign);
         alertRow.addView(limitView, new LinearLayout.LayoutParams(dp(38 * s), dp(38 * s)));
-        alertDistView = text(18 * s, Color.WHITE, true);
+        alertDistView = text(15 * s, Color.WHITE, true);
         alertDistView.setPadding(dp(8 * s), 0, 0, 0);
         alertRow.addView(alertDistView);
         col.addView(alertRow);
@@ -373,6 +382,7 @@ public class OverlayService extends Service implements LocationListener {
         // Speed and heading: from the receiver when it reports them, otherwise from the previous satellite fix.
         float kmh = Float.NaN;
         float brg = Float.NaN;
+        float step = 0; // metres since the previous satellite fix
         if (loc.hasSpeed()) kmh = loc.getSpeed() * 3.6f;
         if (loc.hasBearing()) brg = loc.getBearing();
         if (!gps) {
@@ -381,6 +391,7 @@ public class OverlayService extends Service implements LocationListener {
             float dt = (loc.getElapsedRealtimeNanos() - prevFix.getElapsedRealtimeNanos()) / 1e9f;
             float d = prevFix.distanceTo(loc);
             if (dt >= 0.5f && dt <= 10f) {
+                if (d > Math.max(2f, loc.getAccuracy() / 4f)) step = d;
                 if (Float.isNaN(kmh)) kmh = d > Math.max(3f, loc.getAccuracy() / 4f) ? d / dt * 3.6f : 0f;
                 if (Float.isNaN(brg) && d > 5f) brg = prevFix.bearingTo(loc);
             }
@@ -395,16 +406,49 @@ public class OverlayService extends Service implements LocationListener {
         if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading)) {
             hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500));
         }
-        boolean over = hit != null && kmh > hit.cam.limit;
-        if (hit == null) {
-            alertRow.setVisibility(View.GONE);
-            panelBg.setColor(COLOR_PANEL);
-        } else {
+
+        // Section enforcement: entering at the zone's point, then average speed until its length is driven.
+        if (section != null) {
+            sectionDist += step;
+            double len = section.sectionLen > 0 ? section.sectionLen : SECTION_FALLBACK_M;
+            if (sectionDist >= len) {
+                if (section.sectionLen > 0) say("區間測速結束");
+                section = null;
+            } else if (nowMs - sectionStart > 30 * 60_000L) {
+                section = null; // parked or left the road
+            }
+        }
+        if (hit != null && hit.cam.section && hit.cam != section && hit.distance <= SECTION_ENTER_M) {
+            section = hit.cam;
+            sectionDist = 0;
+            sectionStart = nowMs;
+            warned.put(section, System.currentTimeMillis());
+            say("進入區間測速路段，速限" + section.limit
+                    + (section.sectionLen > 0 ? "，全長" + CameraDb.formatDistance(section.sectionLen) : ""));
+        }
+        if (hit != null && hit.cam == section) hit = null; // already inside it
+
+        boolean over;
+        if (hit != null) {
+            over = kmh > hit.cam.limit;
             limitView.setText(String.valueOf(hit.cam.limit));
-            alertDistView.setText(CameraDb.formatDistance(hit.distance));
+            alertDistView.setText((hit.cam.section ? "區間起點 " : "固定照相 ") + CameraDb.formatDistance(hit.distance));
             alertRow.setVisibility(View.VISIBLE);
             panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
             announce(hit);
+        } else if (section != null) {
+            double secs = (nowMs - sectionStart) / 1000.0;
+            double avg = secs >= 3 ? sectionDist / secs * 3.6 : (Float.isNaN(kmh) ? 0 : kmh);
+            over = avg > section.limit;
+            limitView.setText(String.valueOf(section.limit));
+            alertDistView.setText("區間測速中 均速 " + Math.round(avg)
+                    + (section.sectionLen > 0 ? "\n剩 " + CameraDb.formatDistance(Math.max(0, section.sectionLen - sectionDist)) : ""));
+            alertRow.setVisibility(View.VISIBLE);
+            panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
+        } else {
+            over = false;
+            alertRow.setVisibility(View.GONE);
+            panelBg.setColor(COLOR_PANEL);
         }
         speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
 
@@ -418,8 +462,11 @@ public class OverlayService extends Service implements LocationListener {
         Long last = warned.get(hit.cam);
         if (last != null && now - last < 3 * 60_000L) return;
         warned.put(hit.cam, now);
+        say("前方" + CameraDb.formatDistance(hit.distance) + (hit.cam.section ? "區間測速起點" : "固定式測速照相") + "，速限" + hit.cam.limit);
+    }
+
+    private void say(String msg) {
         if (!ttsReady || !prefs.getBoolean("voice", true)) return;
-        String msg = "前方" + CameraDb.formatDistance(hit.distance) + (hit.cam.section ? "區間測速" : "測速照相") + "，速限" + hit.cam.limit;
         tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "cam");
     }
 

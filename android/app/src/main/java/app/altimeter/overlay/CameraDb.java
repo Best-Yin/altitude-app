@@ -18,6 +18,7 @@ final class CameraDb {
         int heading = -1; // travel direction the camera watches, degrees; -1 when unknown
         String address;
         boolean section;  // average-speed (section) enforcement
+        double sectionLen; // metres, read from the kilometre posts in the address; 0 when unknown
     }
 
     static final class Hit {
@@ -45,9 +46,24 @@ final class CameraDb {
             c.heading = a.isNull(3) ? -1 : a.getInt(3);
             c.address = a.optString(4, "");
             c.section = a.optInt(5, 0) != 0;
+            if (c.section) c.sectionLen = sectionLength(c.address);
             list[i] = c;
         }
         cams = list;
+    }
+
+    private static final java.util.regex.Pattern KM_RANGE = java.util.regex.Pattern.compile(
+            "(\\d+(?:\\.\\d+)?)\\s*(?:(?:[Kk]|公里)(?:\\+(\\d+)\\s*[Mm])?)?\\s*(?:-|至|~|到)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:[Kk]|公里)(?:\\+(\\d+)\\s*[Mm])?");
+
+    /** Length of a section-enforcement zone from text such as "8.5-13.7K" or "137K+295m至141K+458m"; 0 when not stated. */
+    static double sectionLength(String address) {
+        if (address == null) return 0;
+        java.util.regex.Matcher m = KM_RANGE.matcher(address);
+        if (!m.find()) return 0;
+        double a = Double.parseDouble(m.group(1)) * 1000 + (m.group(2) == null ? 0 : Double.parseDouble(m.group(2)));
+        double b = Double.parseDouble(m.group(3)) * 1000 + (m.group(4) == null ? 0 : Double.parseDouble(m.group(4)));
+        double len = Math.abs(b - a);
+        return len >= 300 && len <= 15000 ? len : 0;
     }
 
     int size() {
