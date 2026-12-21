@@ -43,9 +43,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -65,8 +63,17 @@ public class OverlayService extends Service implements LocationListener {
     // Height conversion gets its own thread so it never waits behind a slow weather request.
     private final ExecutorService altIo = Executors.newSingleThreadExecutor();
     private final ExecutorService tripIo = Executors.newSingleThreadExecutor();
-    private final CameraDb cameras = new CameraDb();
-    private final Map<CameraDb.Camera, Long> warned = new HashMap<>();
+    private final AlertEngine engine = new AlertEngine(new CameraDb()); // empty until the data is read
+    private CameraStore store;
+    private static final String DATA_BASE = "https://best-yin.github.io/altitude-app/";
+    private long dataCheckedAt; // SystemClock.elapsedRealtime() of the last "is an update due" look
+    private volatile boolean dataBusy;
+    /** Shown on the settings page: which camera data is in use, or why none is. */
+    static volatile String dataInfo = "測速資料：讀取中";
+    private boolean dataMissing; // no copy of the camera data could be read: warnings are off, and we say so
+    private SpeechQueue speech;
+    private android.media.ToneGenerator beeper;
+    private int ttsRestarts;
 
     private SharedPreferences prefs;
     private WindowManager wm;
@@ -87,9 +94,6 @@ public class OverlayService extends Service implements LocationListener {
     private long lastFixAt, lastGpsAt; // SystemClock.elapsedRealtime()
     private boolean altBusy;
 
-    // Section (average-speed) enforcement: set while driving through a zone.
-    private static final double SECTION_ENTER_M = 120;     // this close to the zone's point counts as entering
-    private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
     private TripRecorder trip;
     private int panelColor = COLOR_PANEL; // background with the transparency chosen in the settings
 
@@ -121,9 +125,6 @@ public class OverlayService extends Service implements LocationListener {
     private double demLat = 999, demLon = 999;
     private long wxOkAt;
     private long tripSavedAt;
-    private CameraDb.Camera section;
-    private double sectionDist; // metres driven since entering
-    private long sectionStart;  // SystemClock.elapsedRealtime()
     private Object altConverter; // android.location.altitude.AltitudeConverter, API 34+; used on altIo only
     private final Runnable watchdog = new Runnable() {
         @Override
@@ -131,14 +132,8 @@ public class OverlayService extends Service implements LocationListener {
             if (panel != null && lastFixAt != 0 && SystemClock.elapsedRealtime() - lastFixAt > STALE_MS) {
                 speedView.setText("--");
                 speedView.setTextColor(COLOR_TEXT);
-                if (section == null) {
-                    alertRow.setVisibility(View.GONE);
-                    panelBg.setColor(panelColor);
-                    if (cameraAlert) {
-                        cameraAlert = false;
-                        modeView.setText(MODE_ICON[mode]);
-                    }
-                }
+                // Inside a section zone the warning stays up, but says the signal is lost instead of an average.
+                renderAlert(engine.onTick(SystemClock.elapsedRealtime()), Float.NaN);
                 prevFix = null;
                 if (modeAnim.isStarted()) restMode();
             }
@@ -180,22 +175,13 @@ public class OverlayService extends Service implements LocationListener {
         running = true;
         instance = this;
 
-        io.execute(() -> {
-            try {
-                cameras.load(this);
-            } catch (Exception ignored) {
-                // the panel still shows speed, altitude and temperature without camera data
-            }
-        });
-        tts = new TextToSpeech(this, status -> {
-            if (status != TextToSpeech.SUCCESS) return;
-            tts.setLanguage(Locale.TAIWAN);
-            tts.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            ttsReady = true;
-        });
+        speech = new SpeechQueue(
+                text -> tts != null && tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cam") == TextToSpeech.SUCCESS,
+                this::beep);
+        startVoice();
         showPanel();
+        store = new CameraStore(new java.io.File(getFilesDir(), "cameras"), () -> CameraDb.bundled(this));
+        io.execute(this::loadCameraData);
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         trip = new TripRecorder();
         TripRecorder.current = trip;
@@ -263,6 +249,85 @@ public class OverlayService extends Service implements LocationListener {
 
     private static long ageMs(Location loc) {
         return (SystemClock.elapsedRealtimeNanos() - loc.getElapsedRealtimeNanos()) / 1_000_000L;
+    }
+
+    // ---------- camera data ----------
+
+    /** Reads the best copy of the camera data, then looks for a newer one. Runs on the io thread. */
+    private void loadCameraData() {
+        final CameraStore.Loaded l = store.load();
+        main.post(() -> {
+            if (l.db == null) {
+                // Nothing readable, not even the copy shipped in the app: say so rather than stay silent.
+                dataMissing = true;
+                dataInfo = "測速資料無法載入，測速提醒已停用。請重新安裝或更新 App。";
+                say("測速資料無法載入，測速提醒已停用");
+                if (alertRow != null) renderAlert(new AlertEngine.State(), Float.NaN);
+                return;
+            }
+            dataMissing = false;
+            engine.setDb(l.db);
+            dataInfo = "測速資料：" + (l.db.updated.length() >= 10 ? l.db.updated.substring(0, 10) : "日期不明")
+                    + "，共 " + l.db.size() + " 處（" + ("bundled".equals(l.source) ? "App 內建" : "線上更新") + "）"
+                    + (l.rolledBack ? "。最新下載的資料損壞，已改用前一版。" : "");
+        });
+        if (l.db != null) checkCameraData(l.db);
+    }
+
+    /** Once a day (hourly after a failure) asks the server for newer data. Runs on the io thread. */
+    private void checkCameraData(CameraDb inUse) {
+        long wall = System.currentTimeMillis();
+        if (!store.due(wall)) return;
+        String r = store.update(OverlayService::getBytes, DATA_BASE + "data/cameras-meta.json?t=" + wall,
+                DATA_BASE + "cameras.json?t=" + wall, inUse, wall);
+        if ("updated".equals(r)) loadCameraData(); // reads it back through the same checks before using it
+    }
+
+    private void startVoice() {
+        tts = new TextToSpeech(this, status -> {
+            long now = SystemClock.elapsedRealtime();
+            if (status != TextToSpeech.SUCCESS || tts == null) {
+                speech.onFailed(now);
+                // Speech engines sometimes are not up yet right after boot: try again a few times.
+                if (ttsRestarts++ < 3) main.postDelayed(() -> {
+                    if (!started || !running) return;
+                    if (tts != null) tts.shutdown();
+                    speech.onRestart();
+                    startVoice();
+                }, 60_000);
+                return;
+            }
+            tts.setLanguage(Locale.TAIWAN);
+            tts.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override
+                public void onStart(String id) {
+                }
+
+                @Override
+                public void onDone(String id) {
+                }
+
+                @Override
+                public void onError(String id) {
+                    main.post(() -> speech.onUtteranceError());
+                }
+            });
+            ttsReady = true;
+            speech.onReady(now);
+        });
+    }
+
+    /** Stands in for the voice when it cannot speak. */
+    private void beep() {
+        try {
+            if (beeper == null) beeper = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 90);
+            beeper.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 400);
+        } catch (RuntimeException ignored) {
+            // no tone available either: the warning is still on screen
+        }
     }
 
     private void startInForeground() {
@@ -575,60 +640,69 @@ public class OverlayService extends Service implements LocationListener {
             if (nowMs - tripSavedAt > 60_000L) saveTrip();
         }
 
-        // Camera ahead: only while driving toward it.
-        CameraDb.Hit hit = null;
+        // Camera warnings and section average speed are worked out by the engine, fix by fix.
         updateMode(loc, kmh, nowMs);
-        if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading) && mode != MODE_TRAIN && mode != MODE_PLANE) {
-            hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500), Float.isNaN(speedAvg) ? kmh : speedAvg);
+        AlertEngine.Fix f = new AlertEngine.Fix();
+        f.lat = loc.getLatitude();
+        f.lon = loc.getLongitude();
+        f.kmh = kmh;
+        f.heading = heading;
+        f.accuracy = loc.hasAccuracy() ? loc.getAccuracy() : 100f;
+        f.t = loc.getElapsedRealtimeNanos() / 1_000_000L;
+        f.gps = gps;
+        AlertEngine.State st = engine.onFix(f, prefs.getInt("alertDist", 500), mode != MODE_TRAIN && mode != MODE_PLANE);
+        for (String msg : st.speech) say(msg);
+        renderAlert(st, kmh);
+
+        // Once an hour, see whether the daily camera data check is due.
+        if (!dataBusy && nowMs - dataCheckedAt > 3600_000L) {
+            dataCheckedAt = nowMs;
+            dataBusy = true;
+            io.execute(() -> {
+                try {
+                    CameraStore.Loaded l = store.load();
+                    if (l.db != null) checkCameraData(l.db);
+                } finally {
+                    dataBusy = false;
+                }
+            });
         }
 
-        // Section enforcement: entering at the zone's point, then average speed until its length is driven.
-        if (section != null) {
-            sectionDist += step;
-            double len = section.sectionLen > 0 ? section.sectionLen : SECTION_FALLBACK_M;
-            if (sectionDist >= len) {
-                if (section.sectionLen > 0) say("區間測速結束");
-                section = null;
-            } else if (nowMs - sectionStart > 30 * 60_000L) {
-                section = null; // parked or left the road
-            }
-        }
-        if (hit != null && hit.cam.section && hit.cam != section && hit.distance <= SECTION_ENTER_M) {
-            section = hit.cam;
-            sectionDist = 0;
-            sectionStart = nowMs;
-            warned.put(section, System.currentTimeMillis());
-            say("進入區間測速路段，速限" + section.limit
-                    + (section.sectionLen > 0 ? "，全長" + CameraDb.formatDistance(section.sectionLen) : ""));
-        }
-        if (hit != null && hit.cam == section) hit = null; // already inside it
+        refreshAltitude(loc);
+        refreshWeather(loc.getLatitude(), loc.getLongitude());
+        renderInfo(loc);
+    }
 
-        boolean over;
-        if (hit != null) {
-            over = kmh > hit.cam.limit;
-            limitView.setText(String.valueOf(hit.cam.limit));
-            alertDistView.setText(hit.cam.kind + (hit.cam.section ? "區間起點" : "照相") + "\n" + CameraDb.formatDistance(hit.distance));
+    /** Draws the warning row from the engine's verdict. */
+    private void renderAlert(AlertEngine.State st, float kmh) {
+        boolean over = st.over;
+        if (st.cam != null) {
+            limitView.setText(String.valueOf(st.cam.limit));
+            alertDistView.setText((st.low ? "可能 " : "") + st.cam.kind + (st.cam.section ? "區間起點" : "照相")
+                    + "\n" + CameraDb.formatDistance(st.distance));
             alertRow.setVisibility(View.VISIBLE);
             panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
-            announce(hit);
-        } else if (section != null) {
-            double secs = (nowMs - sectionStart) / 1000.0;
-            double avg = secs >= 3 ? sectionDist / secs * 3.6 : (Float.isNaN(kmh) ? 0 : kmh);
-            over = avg > section.limit;
-            limitView.setText(String.valueOf(section.limit));
-            alertDistView.setText("區間測速中 均速 " + Math.round(avg)
-                    + (section.sectionLen > 0 ? "\n剩 " + CameraDb.formatDistance(Math.max(0, section.sectionLen - sectionDist)) : ""));
+        } else if (st.section != null) {
+            limitView.setText(String.valueOf(st.section.limit));
+            String avg = st.signalLost || Double.isNaN(st.sectionAvg) ? "訊號中斷"
+                    : "均速 " + (st.sectionEstimated ? "約 " : "") + Math.round(st.sectionAvg);
+            alertDistView.setText("區間測速中 " + avg
+                    + (Double.isNaN(st.sectionLeft) ? "" : "\n剩 " + CameraDb.formatDistance(st.sectionLeft)));
             alertRow.setVisibility(View.VISIBLE);
             panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
+        } else if (dataMissing) {
+            limitView.setText("!");
+            alertDistView.setText("測速資料\n無法載入");
+            alertRow.setVisibility(View.VISIBLE);
+            panelBg.setColor(COLOR_WARN);
         } else {
-            over = false;
             alertRow.setVisibility(View.GONE);
             panelBg.setColor(panelColor);
         }
         speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
 
         // While a camera warning shows, a camera stands in for the walker / car; it comes back afterwards.
-        boolean cam = alertRow.getVisibility() == View.VISIBLE;
+        boolean cam = st.cam != null || st.section != null;
         if (cam) {
             modeView.setText("\uD83D\uDCF7");
             if (modeAnim.isStarted()) restMode();
@@ -636,10 +710,6 @@ public class OverlayService extends Service implements LocationListener {
             modeView.setText(MODE_ICON[mode]);
         }
         cameraAlert = cam;
-
-        refreshAltitude(loc);
-        refreshWeather(loc.getLatitude(), loc.getLongitude());
-        renderInfo(loc);
     }
 
     private void updateMode(Location loc, float kmh, long nowMs) {
@@ -686,17 +756,9 @@ public class OverlayService extends Service implements LocationListener {
         tripIo.execute(() -> TripRecorder.write(f, json));
     }
 
-    private void announce(CameraDb.Hit hit) {
-        long now = System.currentTimeMillis();
-        Long last = warned.get(hit.cam);
-        if (last != null && now - last < 3 * 60_000L) return;
-        warned.put(hit.cam, now);
-        say("前方" + CameraDb.formatDistance(hit.distance) + hit.cam.kind + (hit.cam.section ? "區間測速起點" : "測速照相") + "，速限" + hit.cam.limit);
-    }
-
     private void say(String msg) {
-        if (!ttsReady || !prefs.getBoolean("voice", true)) return;
-        tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "cam");
+        if (!prefs.getBoolean("voice", true)) return;
+        speech.say(msg, SystemClock.elapsedRealtime());
     }
 
     /** GPS height is above the ellipsoid; Android 14+ can convert it to height above sea level on the device. */
@@ -791,6 +853,26 @@ public class OverlayService extends Service implements LocationListener {
         });
     }
 
+    private static byte[] getBytes(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(15000);
+        c.setUseCaches(false);
+        try (InputStream in = c.getInputStream()) {
+            if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                if (out.size() > 8_000_000) throw new Exception("too large");
+            }
+            return out.toByteArray();
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private static JSONObject getJson(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(8000);
@@ -840,6 +922,8 @@ public class OverlayService extends Service implements LocationListener {
             }
         }
         if (tts != null) tts.shutdown();
+        tts = null;
+        if (beeper != null) beeper.release();
         io.shutdownNow();
         altIo.shutdownNow();
         super.onDestroy();

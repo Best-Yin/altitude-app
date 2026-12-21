@@ -10,8 +10,8 @@ android {
         applicationId 'app.altimeter.overlay'
         minSdk 26
         targetSdk 34
-        versionCode 15
-        versionName '1.14'
+        versionCode 16
+        versionName '1.15'
     }
     // A fixed debug key kept in the repository, so every build can be installed over the previous one.
     signingConfigs {
@@ -29,6 +29,7 @@ android {
     // The speed camera snapshot is shared with the web app at the repository root.
     sourceSets.main.assets.srcDirs = ['src/main/assets', layout.buildDirectory.dir('sharedAssets')]
     lint { abortOnError false }
+    testOptions { unitTests.returnDefaultValues = true }
 }
 
 tasks.register('copySharedAssets', Copy) {
@@ -37,3 +38,9 @@ tasks.register('copySharedAssets', Copy) {
     into(layout.buildDirectory.dir('sharedAssets'))
 }
 preBuild.dependsOn 'copySharedAssets'
+
+dependencies {
+    // Unit tests replay simulated drives through the warning logic on the build machine; nothing here ships in the app.
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

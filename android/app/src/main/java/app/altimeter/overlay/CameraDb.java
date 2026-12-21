@@ -21,24 +21,130 @@ final class CameraDb {
         String kind;      // which sort of road it stands on, in words, for the warning
         boolean mainline; // on a national freeway's own lanes, not a ramp
         boolean fast;     // on a freeway, expressway or elevated road, judging by the address
-        double sectionLen; // metres, read from the kilometre posts in the address; 0 when unknown
+        double sectionLen; // metres, when the record states one length for the zone; 0 when unknown or ambiguous
+        boolean both;      // the record says it covers both directions (as opposed to: direction not stated)
+        Zone[] zones = new Zone[0]; // section enforcement: every kilometre-post range the address states
+
+        /** The stated zone for our direction of travel; null when the record does not settle which one applies. */
+        Zone zoneFor(float ourHeading) {
+            if (zones.length == 0) return null;
+            if (zones.length == 1) return zones[0];
+            Zone match = null;
+            for (Zone z : zones) {
+                if (z.heading >= 0 && !Float.isNaN(ourHeading) && angleDiff(ourHeading, z.heading) <= 60) {
+                    if (match != null) return null;
+                    match = z;
+                }
+            }
+            if (match != null) return match;
+            for (Zone z : zones) if (Math.abs(z.length - zones[0].length) > zones[0].length * 0.1) return null;
+            return zones[0]; // all the same length: the direction does not matter
+        }
+    }
+
+    /** One stretch of section enforcement as the address words it. The data gives no coordinates for its two ends. */
+    static final class Zone {
+        double fromKm, toKm; // kilometre posts, in the order written
+        double length;       // metres
+        int heading = -1;    // compass direction stated for this stretch; -1 when not stated
     }
 
     static final class Hit {
         Camera cam;
         double distance;
+        boolean low; // the road test doubts it (our speed does not fit that road): show it, do not speak it
     }
+
+    /** Judges whether a camera stands on the road we are on. A map-based matcher can replace the default. */
+    interface RoadMatcher {
+        /** True when the track so far fits the camera's road. */
+        boolean fits(Camera c, float sustainedKmh, TrackHistory history);
+    }
+
+    /** The last minutes of positions, kept for road matching. */
+    static final class TrackHistory {
+        static final int SIZE = 120;
+        final double[] lat = new double[SIZE], lon = new double[SIZE];
+        final float[] kmh = new float[SIZE], heading = new float[SIZE];
+        final long[] t = new long[SIZE];
+        int count, next;
+
+        void add(double la, double lo, float k, float h, long time) {
+            lat[next] = la;
+            lon[next] = lo;
+            kmh[next] = k;
+            heading[next] = h;
+            t[next] = time;
+            next = (next + 1) % SIZE;
+            if (count < SIZE) count++;
+        }
+
+        /**
+         * True on a road that keeps swinging left and right (a mountain road): three or more swings of at least
+         * 15 degrees in the last minute. One turn at a junction does not count.
+         */
+        boolean winding() {
+            if (count < 3) return false;
+            long newest = t[(next - 1 + SIZE) % SIZE];
+            int swings = 0, dir = 0;
+            double run = 0;
+            float prev = Float.NaN;
+            for (int k = count; k >= 1; k--) {
+                int i = (next - k + SIZE) % SIZE;
+                if (newest - t[i] > 60_000) continue;
+                if (!Float.isNaN(prev)) {
+                    double d = ((heading[i] - prev + 540) % 360) - 180;
+                    if (d * run < 0) run = 0;
+                    run += d;
+                    if (Math.abs(run) >= 15) {
+                        int now = run > 0 ? 1 : -1;
+                        if (now != dir) {
+                            swings++;
+                            dir = now;
+                        }
+                    }
+                }
+                prev = heading[i];
+            }
+            return swings >= 3;
+        }
+    }
+
+    /**
+     * Without a road map: a freeway or elevated camera is doubted while our sustained speed is far below its
+     * limit (we are probably on the street beside or beneath it), and a low-limit street camera is doubted
+     * while we hold a speed far above its limit (it belongs to a ramp or a road beside or below).
+     * Low limits on a freeway's own lanes, where it ends, are never doubted.
+     */
+    static final RoadMatcher BY_SPEED = (c, avgKmh, history) -> {
+        if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) return false;
+        return c.mainline || c.limit > 60 || avgKmh < c.limit + 35;
+    };
+
+    RoadMatcher matcher = BY_SPEED;
 
     private Camera[] cams = new Camera[0];
 
-    void load(Context ctx) throws Exception {
+    String updated = ""; // the data's own date stamp
+
+    static byte[] bundled(Context ctx) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (InputStream in = ctx.getAssets().open("cameras.json")) {
             byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         }
-        JSONArray arr = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)).getJSONArray("cams");
+        return out.toByteArray();
+    }
+
+    void load(Context ctx) throws Exception {
+        parse(bundled(ctx));
+    }
+
+    void parse(byte[] json) throws Exception {
+        JSONObject root = new JSONObject(new String(json, StandardCharsets.UTF_8));
+        updated = root.optString("updated", "");
+        JSONArray arr = root.getJSONArray("cams");
         Camera[] list = new Camera[arr.length()];
         for (int i = 0; i < list.length; i++) {
             JSONArray a = arr.getJSONArray(i);
@@ -49,7 +155,12 @@ final class CameraDb {
             c.heading = a.isNull(3) ? -1 : a.getInt(3);
             c.address = a.optString(4, "");
             c.section = a.optInt(5, 0) != 0;
-            if (c.section) c.sectionLen = sectionLength(c.address);
+            c.both = c.address.contains("雙向");
+            if (c.section) {
+                c.zones = zonesOf(c.address);
+                Zone only = c.zones.length == 1 ? c.zones[0] : null;
+                c.sectionLen = only == null ? 0 : only.length;
+            }
             if (c.heading < 0) c.heading = headingFromText(c.address);
             c.fast = FAST_ROAD.matcher(c.address).find();
             c.kind = kindOf(c.address);
@@ -59,18 +170,34 @@ final class CameraDb {
         cams = list;
     }
 
+    // "8.5-13.7K", "137K+295m至141K+458m", "7.9K主線至4.5K", "110k+960m至蘇澳鎮台9線108k+224m", "129.61至126.13K"
+    private static final String KM_UNIT = "(?:[Kk]|公里)(?:\\s*\\+\\s*(\\d+)\\s*[Mm])?";
     private static final java.util.regex.Pattern KM_RANGE = java.util.regex.Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*(?:(?:[Kk]|公里)(?:\\+(\\d+)\\s*[Mm])?)?\\s*(?:-|至|~|到)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:[Kk]|公里)(?:\\+(\\d+)\\s*[Mm])?");
+            "(\\d+(?:\\.\\d+)?)\\s*(?:" + KM_UNIT + ")?[^\\d至~到\\-]{0,4}(?:-|至|~|到)"
+                    + "(?:[^\\d]{0,8}[台臺]\\d+[甲乙丙丁]?線)?\\s*(\\d+(?:\\.\\d+)?)\\s*" + KM_UNIT);
 
-    /** Length of a section-enforcement zone from text such as "8.5-13.7K" or "137K+295m至141K+458m"; 0 when not stated. */
+    /** Every kilometre-post range in a section-enforcement address; empty when it states none. */
+    static Zone[] zonesOf(String address) {
+        if (address == null) return new Zone[0];
+        java.util.List<Zone> out = new java.util.ArrayList<>();
+        for (String part : address.split("[/／;；及]")) {
+            java.util.regex.Matcher m = KM_RANGE.matcher(part);
+            if (!m.find()) continue;
+            Zone z = new Zone();
+            z.fromKm = Double.parseDouble(m.group(1)) + (m.group(2) == null ? 0 : Double.parseDouble(m.group(2)) / 1000);
+            z.toKm = Double.parseDouble(m.group(3)) + (m.group(4) == null ? 0 : Double.parseDouble(m.group(4)) / 1000);
+            z.length = Math.abs(z.toKm - z.fromKm) * 1000;
+            if (z.length < 200 || z.length > 20000) continue; // not a believable zone: treat as not stated
+            z.heading = headingFromText(part);
+            out.add(z);
+        }
+        return out.toArray(new Zone[0]);
+    }
+
+    /** Length of the zone when the address states exactly one; 0 otherwise. */
     static double sectionLength(String address) {
-        if (address == null) return 0;
-        java.util.regex.Matcher m = KM_RANGE.matcher(address);
-        if (!m.find()) return 0;
-        double a = Double.parseDouble(m.group(1)) * 1000 + (m.group(2) == null ? 0 : Double.parseDouble(m.group(2)));
-        double b = Double.parseDouble(m.group(3)) * 1000 + (m.group(4) == null ? 0 : Double.parseDouble(m.group(4)));
-        double len = Math.abs(b - a);
-        return len >= 300 && len <= 15000 ? len : 0;
+        Zone[] z = zonesOf(address);
+        return z.length == 1 ? z[0].length : 0;
     }
 
     private static final java.util.regex.Pattern FAST_ROAD = java.util.regex.Pattern.compile(
@@ -114,32 +241,47 @@ final class CameraDb {
      * The nearest camera within maxDist metres that lies on the road ahead and, when its direction is known,
      * watches the way we are travelling. Null when there is none.
      *
-     * "On the road ahead" means close to the line we are driving along, so cameras on parallel or crossing
-     * roads are left out. Cameras on freeways and elevated roads are left out while our sustained speed
-     * (avgKmh) is far below their limit: we are then most likely on the street beside or beneath them.
-     * Likewise low-limit street cameras are left out while we hold a speed far above their limit.
+     * "On the road ahead" means close to the line we are driving along, so cameras on crossing roads, and on
+     * parallel roads more than about 70 m away, are left out. On a bend this delays the warning until the
+     * camera comes into line; on a winding mountain road the corridor is widened instead.
+     * Roads closer together than that cannot be told apart by position; the road test (see RoadMatcher)
+     * then marks the less likely camera as doubted.
      */
     Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh) {
+        return ahead(lat, lon, heading, maxDist, avgKmh, null);
+    }
+
+    /** As above. A camera the road test doubts is still returned, marked low, when no undoubted one is in range. */
+    Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh, TrackHistory history) {
         double dLat = maxDist / 111000.0;
         double dLon = dLat / Math.cos(Math.toRadians(lat));
-        Hit best = null;
+        Hit best = null, doubted = null;
+        boolean winding = history != null && history.winding();
         for (Camera c : cams) {
             if (Math.abs(c.lat - lat) > dLat || Math.abs(c.lon - lon) > dLon) continue;
             double d = distance(lat, lon, c.lat, c.lon);
-            if (d > maxDist || (best != null && d >= best.distance)) continue;
+            if (d > maxDist) continue;
             double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
             if (off >= 90) continue; // behind us
-            if (off > 20 && d * Math.sin(Math.toRadians(off)) > 40) continue; // not on our road
-            if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) continue;
-            // The reverse: holding freeway speed, a 40-60 km/h camera belongs to a ramp or a road beside or below.
-            // Low limits on the freeway's own lanes (where it ends) are always kept.
-            if (!c.mainline && c.limit <= 60 && avgKmh >= c.limit + 35) continue;
+            double allow = winding ? Math.max(40, d * 0.75) : Math.min(70, 40 + d * 0.06);
+            if (d * Math.sin(Math.toRadians(off)) > allow) continue; // not on our road
             if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
-            best = new Hit();
-            best.cam = c;
-            best.distance = d;
+            boolean fits = matcher.fits(c, avgKmh, history);
+            Hit current = fits ? best : doubted;
+            if (current != null && d >= current.distance) continue;
+            Hit h = new Hit();
+            h.cam = c;
+            h.distance = d;
+            h.low = !fits;
+            if (fits) best = h;
+            else doubted = h;
         }
-        return best;
+        return best != null ? best : doubted;
+    }
+
+    /** For tests and tools. */
+    Camera[] all() {
+        return cams;
     }
 
     static double distance(double lat1, double lon1, double lat2, double lon2) {

@@ -16,3 +16,6 @@
 - 自動更新：App 開啟時讀取 `download/version.json`，版本較新就下載並安裝 APK。發佈新版時要同時更新 `versionCode`、APK 與 `version.json`。
 - 頁面：`MainActivity` 是主畫面（儀表板），`SetupActivity` 是首次使用說明與權限步驟，`SettingsActivity` 是設定，`TripActivity` 是行程紀錄。
 - Google 地圖連動：`MapsWatcher`（無障礙服務，只偵測前景 App，不讀取畫面內容）在 Google 地圖到前景時啟動懸浮視窗。
+- 測速提醒邏輯：`AlertEngine`（逐筆定位判斷接近、即將到達、通過、重新進入，以及區間均速）、`SpeechQueue`（語音未就緒或失敗時的處理）、`CameraStore`（測速資料更新）都不依賴 Android，可在電腦上重播模擬行程測試：`cd android && gradle testDebugUnitTest`。
+- 測速資料更新：App 每天讀取 `data/cameras-meta.json`，日期較新就下載 `cameras.json`，核對檢查碼與筆數後才取代舊資料；失敗時沿用最後一份可用資料。更新 `cameras.json` 後要執行 `python3 tools/make_camera_meta.py`。
+- 區間測速資料的限制與逐筆檢查結果見 `docs/section-audit.md`（由 `SectionAuditReport` 測試產生）。
