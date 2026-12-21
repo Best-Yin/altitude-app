@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
         col.addView(spinner(SIZE_LABELS, prefs.getInt("size", 1), i -> prefs.edit().putInt("size", i).apply()));
 
         TextView note = label("測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式。"
-                + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。");
+                + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。\n版本 1.1");
         note.setPadding(0, pad, 0, 0);
         note.setTextSize(12);
         col.addView(note);

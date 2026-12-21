@@ -23,6 +23,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.util.TypedValue;
@@ -59,6 +60,8 @@ public class OverlayService extends Service implements LocationListener {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    // Height conversion gets its own thread so it never waits behind a slow weather request.
+    private final ExecutorService altIo = Executors.newSingleThreadExecutor();
     private final CameraDb cameras = new CameraDb();
     private final Map<CameraDb.Camera, Long> warned = new HashMap<>();
 
@@ -73,7 +76,26 @@ public class OverlayService extends Service implements LocationListener {
     private boolean ttsReady;
     private boolean started;
 
+    private static final long STALE_MS = 4000;      // no fresh fix for this long: stop showing a speed
+    private static final long GPS_PRIORITY_MS = 3000; // satellite fixes win over fused/network ones this recent
+
     private Location prevFix;
+    private long lastFixAt, lastGpsAt; // SystemClock.elapsedRealtime()
+    private boolean altBusy;
+    private Object altConverter; // android.location.altitude.AltitudeConverter, API 34+; used on altIo only
+    private final Runnable watchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (panel != null && lastFixAt != 0 && SystemClock.elapsedRealtime() - lastFixAt > STALE_MS) {
+                speedView.setText("--");
+                speedView.setTextColor(COLOR_TEXT);
+                alertRow.setVisibility(View.GONE);
+                panelBg.setColor(COLOR_PANEL);
+                prevFix = null;
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
     private float heading = Float.NaN;
     private Double mslAlt, demAlt, temperature;
     private double wxLat, wxLon;
@@ -125,12 +147,63 @@ public class OverlayService extends Service implements LocationListener {
         });
         showPanel();
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
-        try {
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this, Looper.getMainLooper());
-        } catch (SecurityException | IllegalArgumentException e) {
-            infoView.setText("無法使用 GPS");
-        }
+        startLocation();
+        main.postDelayed(watchdog, 1000);
         return START_STICKY;
+    }
+
+    /**
+     * Satellite fixes alone can take 10-30 s to appear after a cold start. The fused provider (what map apps
+     * use) answers within a second or two, so both are requested; satellite fixes take priority once they flow.
+     */
+    private void startLocation() {
+        boolean any = false;
+        any |= request(LocationManager.GPS_PROVIDER);
+        if (Build.VERSION.SDK_INT >= 31) any |= request(LocationManager.FUSED_PROVIDER);
+        any |= request(LocationManager.NETWORK_PROVIDER);
+        if (!any) {
+            infoView.setText("無法使用定位");
+            return;
+        }
+        // Show height and temperature right away from the most recent known position.
+        Location best = null;
+        for (String p : lm.getProviders(true)) {
+            try {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos())) best = l;
+            } catch (SecurityException | IllegalArgumentException ignored) {
+                // this provider is not available to us
+            }
+        }
+        if (best != null && ageMs(best) < 2 * 60_000L) {
+            refreshAltitude(best);
+            refreshWeather(best.getLatitude(), best.getLongitude());
+            renderInfo(best);
+        }
+    }
+
+    private boolean request(String provider) {
+        try {
+            if (!lm.getAllProviders().contains(provider)) return false;
+            if (Build.VERSION.SDK_INT >= 31) {
+                android.location.LocationRequest req = new android.location.LocationRequest.Builder(1000)
+                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateIntervalMillis(0)
+                        .setMinUpdateDistanceMeters(0)
+                        .setMaxUpdateDelayMillis(0) // never batch: deliver every fix immediately
+                        .build();
+                lm.requestLocationUpdates(provider, req, getMainExecutor(), this);
+            } else {
+                lm.requestLocationUpdates(provider, 1000, 0, this, Looper.getMainLooper());
+            }
+            return true;
+        } catch (SecurityException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static long ageMs(Location loc) {
+        return (SystemClock.elapsedRealtimeNanos() - loc.getElapsedRealtimeNanos()) / 1_000_000L;
     }
 
     private void startInForeground() {
@@ -271,13 +344,22 @@ public class OverlayService extends Service implements LocationListener {
     @Override
     public void onLocationChanged(Location loc) {
         if (panel == null) return;
+        if (ageMs(loc) > STALE_MS) return; // delivered late: showing it would lag behind the car
 
-        // Speed and heading: from the receiver when it reports them, otherwise from the previous fix.
+        long nowMs = SystemClock.elapsedRealtime();
+        boolean gps = LocationManager.GPS_PROVIDER.equals(loc.getProvider());
+        if (gps) lastGpsAt = nowMs;
+        else if (lastGpsAt != 0 && nowMs - lastGpsAt < GPS_PRIORITY_MS) return;
+        lastFixAt = nowMs;
+
+        // Speed and heading: from the receiver when it reports them, otherwise from the previous satellite fix.
         float kmh = Float.NaN;
         float brg = Float.NaN;
         if (loc.hasSpeed()) kmh = loc.getSpeed() * 3.6f;
         if (loc.hasBearing()) brg = loc.getBearing();
-        if (prevFix != null) {
+        if (!gps) {
+            // Cell/Wi-Fi positions jump around too much to derive a speed from.
+        } else if (prevFix != null && LocationManager.GPS_PROVIDER.equals(prevFix.getProvider())) {
             float dt = (loc.getElapsedRealtimeNanos() - prevFix.getElapsedRealtimeNanos()) / 1e9f;
             float d = prevFix.distanceTo(loc);
             if (dt >= 0.5f && dt <= 10f) {
@@ -331,17 +413,23 @@ public class OverlayService extends Service implements LocationListener {
             mslAlt = loc.getMslAltitudeMeters();
             return;
         }
+        if (altBusy) return; // one conversion at a time; the next fix is a second away
+        altBusy = true;
         final Location copy = new Location(loc);
-        io.execute(() -> {
+        altIo.execute(() -> {
+            Double v = null;
             try {
-                new android.location.altitude.AltitudeConverter().addMslAltitudeToLocation(this, copy);
-                if (copy.hasMslAltitude()) {
-                    final double v = copy.getMslAltitudeMeters();
-                    main.post(() -> mslAlt = v);
-                }
+                if (altConverter == null) altConverter = new android.location.altitude.AltitudeConverter();
+                ((android.location.altitude.AltitudeConverter) altConverter).addMslAltitudeToLocation(this, copy);
+                if (copy.hasMslAltitude()) v = copy.getMslAltitudeMeters();
             } catch (Exception | LinkageError ignored) {
                 // fall back to terrain height or raw GPS height
             }
+            final Double r = v;
+            main.post(() -> {
+                altBusy = false;
+                if (r != null) mslAlt = r;
+            });
         });
     }
 
@@ -423,6 +511,7 @@ public class OverlayService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         running = false;
+        main.removeCallbacks(watchdog);
         if (lm != null) lm.removeUpdates(this);
         if (panel != null && wm != null) {
             try {
@@ -433,6 +522,7 @@ public class OverlayService extends Service implements LocationListener {
         }
         if (tts != null) tts.shutdown();
         io.shutdownNow();
+        altIo.shutdownNow();
         super.onDestroy();
     }
 
