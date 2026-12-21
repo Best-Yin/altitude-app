@@ -10,8 +10,8 @@ android {
         applicationId 'app.altimeter.overlay'
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName '1.3'
+        versionCode 5
+        versionName '1.4'
     }
     // A fixed debug key kept in the repository, so every build can be installed over the previous one.
     signingConfigs {
@@ -27,12 +27,13 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     // The speed camera snapshot is shared with the web app at the repository root.
-    sourceSets.main.assets.srcDirs = [layout.buildDirectory.dir('sharedAssets')]
+    sourceSets.main.assets.srcDirs = ['src/main/assets', layout.buildDirectory.dir('sharedAssets')]
     lint { abortOnError false }
 }
 
 tasks.register('copySharedAssets', Copy) {
     from('../../cameras.json')
+    from('../../vendor') { include 'leaflet.js', 'leaflet.css' }
     into(layout.buildDirectory.dir('sharedAssets'))
 }
 preBuild.dependsOn 'copySharedAssets'

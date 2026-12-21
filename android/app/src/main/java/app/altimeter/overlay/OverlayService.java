@@ -63,6 +63,7 @@ public class OverlayService extends Service implements LocationListener {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     // Height conversion gets its own thread so it never waits behind a slow weather request.
     private final ExecutorService altIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService tripIo = Executors.newSingleThreadExecutor();
     private final CameraDb cameras = new CameraDb();
     private final Map<CameraDb.Camera, Long> warned = new HashMap<>();
 
@@ -88,6 +89,8 @@ public class OverlayService extends Service implements LocationListener {
     // Section (average-speed) enforcement: set while driving through a zone.
     private static final double SECTION_ENTER_M = 120;     // this close to the zone's point counts as entering
     private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
+    private TripRecorder trip;
+    private long tripSavedAt;
     private CameraDb.Camera section;
     private double sectionDist; // metres driven since entering
     private long sectionStart;  // SystemClock.elapsedRealtime()
@@ -158,6 +161,8 @@ public class OverlayService extends Service implements LocationListener {
         });
         showPanel();
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        trip = new TripRecorder();
+        TripRecorder.current = trip;
         startLocation();
         main.postDelayed(watchdog, 1000);
         return START_STICKY;
@@ -401,6 +406,12 @@ public class OverlayService extends Service implements LocationListener {
 
         speedView.setText(Float.isNaN(kmh) ? "--" : String.valueOf(Math.round(kmh)));
 
+        // Trip record: statistics and track; written to disk every minute so a crash loses little.
+        if (trip != null && (gps || loc.hasSpeed())) {
+            trip.add(loc, kmh, step, nowMs);
+            if (nowMs - tripSavedAt > 60_000L) saveTrip();
+        }
+
         // Camera ahead: only while driving toward it.
         CameraDb.Hit hit = null;
         if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading)) {
@@ -455,6 +466,14 @@ public class OverlayService extends Service implements LocationListener {
         refreshAltitude(loc);
         refreshWeather(loc.getLatitude(), loc.getLongitude());
         renderInfo(loc);
+    }
+
+    private void saveTrip() {
+        tripSavedAt = SystemClock.elapsedRealtime();
+        if (trip == null || !trip.worthKeeping()) return;
+        final java.io.File f = trip.file(this);
+        final String json = trip.toJson().toString();
+        tripIo.execute(() -> TripRecorder.write(f, json));
     }
 
     private void announce(CameraDb.Hit hit) {
@@ -577,6 +596,9 @@ public class OverlayService extends Service implements LocationListener {
     public void onDestroy() {
         running = false;
         main.removeCallbacks(watchdog);
+        saveTrip();
+        tripIo.shutdown(); // lets the final save finish
+        if (TripRecorder.current == trip) TripRecorder.current = null;
         if (lm != null) lm.removeUpdates(this);
         if (panel != null && wm != null) {
             try {

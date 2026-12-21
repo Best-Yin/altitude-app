@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; background: #1b2230; }
+  #legend { position: absolute; z-index: 1000; left: 8px; bottom: 8px; padding: 4px 8px; border-radius: 6px;
+            background: rgba(11,18,32,.85); color: #eef3fb; font: 12px sans-serif; }
+  #legend i { display: inline-block; width: 14px; height: 4px; margin: 0 3px 2px 8px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="legend">時速<i style="background:#3b82f6"></i>0–40<i style="background:#22c55e"></i>40–70<i style="background:#f59e0b"></i>70–100<i style="background:#ef4444"></i>100+</div>
+<script src="leaflet.js"></script>
+<script>
+function colour(kmh) { return kmh >= 100 ? '#ef4444' : kmh >= 70 ? '#f59e0b' : kmh >= 40 ? '#22c55e' : '#3b82f6'; }
+function showTrip(trip) {
+  var pts = trip.points || [];
+  var map = L.map('map', { zoomControl: true });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+  if (!pts.length) { map.setView([23.7, 121], 7); return; }
+  // One line per run of points in the same speed band.
+  var run = [], band = null, all = [];
+  pts.forEach(function (p, i) {
+    var ll = [p[1], p[2]], c = colour(p[3]);
+    all.push(ll);
+    if (band !== null && c !== band) {
+      L.polyline(run, { color: band, weight: 5, opacity: .9 }).addTo(map);
+      run = [run[run.length - 1]];
+    }
+    band = c;
+    run.push(ll);
+  });
+  if (run.length > 1) L.polyline(run, { color: band, weight: 5, opacity: .9 }).addTo(map);
+  L.circleMarker(all[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#22c55e', fillOpacity: 1 }).addTo(map).bindTooltip('起點');
+  L.circleMarker(all[all.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#ef4444', fillOpacity: 1 }).addTo(map).bindTooltip('終點');
+  map.fitBounds(L.latLngBounds(all), { padding: [24, 24] });
+}
+</script>
+</body>
+</html>

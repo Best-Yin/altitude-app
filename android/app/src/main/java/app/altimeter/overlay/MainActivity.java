@@ -32,7 +32,16 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private Button toggle, update;
-    private TextView updateStatus;
+    private TextView updateStatus, tripNow;
+    private final Runnable tripTick = new Runnable() {
+        @Override
+        public void run() {
+            TripRecorder t = TripRecorder.current;
+            tripNow.setText(t == null ? "本次行程：懸浮視窗未啟動。關閉視窗時會自動存成一筆紀錄。"
+                    : "本次行程（進行中）\n" + TripRecorder.summary(t.toJson()));
+            tripNow.postDelayed(this, 2000);
+        }
+    };
     private boolean updating;
     private long lastCheck;
 
@@ -84,6 +93,16 @@ public class MainActivity extends Activity {
 
         col.addView(label("視窗大小（變更後請關閉再重新啟動懸浮視窗）"));
         col.addView(spinner(SIZE_LABELS, prefs.getInt("size", 1), i -> prefs.edit().putInt("size", i).apply()));
+
+        Button trips = new Button(this);
+        trips.setText("行程紀錄");
+        trips.setOnClickListener(v -> startActivity(new Intent(this, TripActivity.class)));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = pad;
+        col.addView(trips, tlp);
+        tripNow = label("");
+        tripNow.setTextSize(13);
+        col.addView(tripNow);
 
         update = new Button(this);
         update.setText("檢查更新");
@@ -204,6 +223,14 @@ public class MainActivity extends Activity {
         super.onResume();
         refresh();
         checkUpdate(false);
+        tripNow.removeCallbacks(tripTick);
+        tripTick.run();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        tripNow.removeCallbacks(tripTick);
     }
 
     private boolean hasLocation() {
