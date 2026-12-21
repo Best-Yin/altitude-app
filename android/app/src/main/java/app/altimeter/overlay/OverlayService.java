@@ -135,10 +135,7 @@ public class OverlayService extends Service implements LocationListener {
                     panelBg.setColor(panelColor);
                 }
                 prevFix = null;
-                if (modeAnim.isStarted()) {
-                    modeAnim.cancel();
-                    modeView.setTranslationY(0);
-                }
+                if (modeAnim.isStarted()) restMode();
             }
             main.postDelayed(this, 1000);
         }
@@ -301,6 +298,7 @@ public class OverlayService extends Service implements LocationListener {
     }
 
     private LinearLayout col;
+    private FrameLayout modeTrack;
     private TextView unitView, closeView;
     private GradientDrawable signBg;
     private float scale = 1f;
@@ -346,7 +344,21 @@ public class OverlayService extends Service implements LocationListener {
         unitView = text(12, COLOR_DIM, false);
         unitView.setText(" km/h");
         speedRow.addView(unitView);
-        col.addView(speedRow);
+
+        // Travel-mode picture: it travels across the free space to the right of the speed.
+        modeTrack = new FrameLayout(this);
+        modeView = text(28, COLOR_TEXT, false);
+        modeView.setGravity(Gravity.CENTER);
+        modeTrack.addView(modeView, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.BOTTOM | Gravity.START));
+        speedRow.addView(modeTrack, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        modeAnim = android.animation.ObjectAnimator.ofFloat(modeView, "translationX", 0f, 0f);
+        modeAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        modeAnim.setRepeatMode(android.animation.ValueAnimator.RESTART);
+        modeAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+        modeTrack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol && modeAnim.isStarted()) runMode(modeAnim.getDuration());
+        });
+        col.addView(speedRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         infoView = text(14, COLOR_ACCENT, true);
         infoView.setText("定位中…");
@@ -365,13 +377,6 @@ public class OverlayService extends Service implements LocationListener {
         closeView.setOnClickListener(v -> stopSelf());
         panel.addView(closeView, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP | Gravity.END));
 
-        // Travel-mode picture under the close button.
-        modeView = text(20, COLOR_TEXT, false);
-        modeView.setGravity(Gravity.CENTER);
-        panel.addView(modeView, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP | Gravity.END));
-        modeAnim = android.animation.ObjectAnimator.ofFloat(modeView, "translationY", 0f, -dp(4));
-        modeAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        modeAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
         applyScale();
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -411,13 +416,29 @@ public class OverlayService extends Service implements LocationListener {
         size(infoView, 14 * s);
         size(closeView, 17 * s);
         box(closeView, 28 * s, 4 * s, 4 * s);
-        size(modeView, 20 * s);
-        box(modeView, 30 * s, 36 * s, 3 * s);
-        boolean bobbing = modeAnim.isStarted();
+        size(modeView, 28 * s);
+        ViewGroup.LayoutParams mp = modeView.getLayoutParams();
+        mp.width = mp.height = dp(36 * s);
+        modeView.setLayoutParams(mp);
+        ViewGroup.LayoutParams tp = modeTrack.getLayoutParams();
+        tp.height = dp(40 * s);
+        modeTrack.setLayoutParams(tp);
+        modeTrack.setMinimumWidth(dp(44 * s));
+        if (modeAnim.isStarted()) runMode(modeAnim.getDuration());
+    }
+
+    /** (Re)starts the picture's trip across its track, right to left; one crossing takes the given time. */
+    private void runMode(long crossingMs) {
+        float travel = Math.max(0, modeTrack.getWidth() - dp(36 * scale));
         modeAnim.cancel();
-        modeAnim.setFloatValues(0f, -dp(4 * s));
-        modeView.setTranslationY(0);
-        if (bobbing) modeAnim.start();
+        modeAnim.setFloatValues(travel, 0f);
+        modeAnim.setDuration(crossingMs);
+        modeAnim.start();
+    }
+
+    private void restMode() {
+        modeAnim.cancel();
+        modeView.setTranslationX(0);
     }
 
     private static void size(TextView t, float dp) {
@@ -632,17 +653,12 @@ public class OverlayService extends Service implements LocationListener {
             }
         }
         modeView.setText(MODE_ICON[mode]);
-        // The picture bobs while moving - quicker for faster vehicles - and rests when stopped.
+        // The picture crosses its track while moving - quicker for faster vehicles - and rests when stopped.
         if (moving && mode != MODE_NONE) {
-            long period = mode == MODE_WALK ? 450 : mode == MODE_BIKE ? 350 : mode == MODE_CAR ? 250 : 180;
-            if (modeAnim.getDuration() != period || !modeAnim.isStarted()) {
-                modeAnim.cancel();
-                modeAnim.setDuration(period);
-                modeAnim.start();
-            }
+            long period = mode == MODE_WALK ? 4500 : mode == MODE_BIKE ? 3200 : mode == MODE_CAR ? 2200 : mode == MODE_TRAIN ? 1500 : 1100;
+            if (modeAnim.getDuration() != period || !modeAnim.isStarted()) runMode(period);
         } else if (modeAnim.isStarted()) {
-            modeAnim.cancel();
-            modeView.setTranslationY(0);
+            restMode();
         }
     }
 
