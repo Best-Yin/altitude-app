@@ -13,3 +13,4 @@
 
 - 建置：`cd android && gradle assembleDebug`（需 Android SDK 34）。
 - 已建置的 APK 放在 `download/altitude-overlay.apk`，為 debug 簽章。
+- 自動更新：App 開啟時讀取 `download/version.json`，版本較新就下載並安裝 APK。發佈新版時要同時更新 `versionCode`、APK 與 `version.json`。

@@ -31,6 +31,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -68,7 +69,8 @@ public class OverlayService extends Service implements LocationListener {
     private SharedPreferences prefs;
     private WindowManager wm;
     private WindowManager.LayoutParams lp;
-    private LinearLayout panel, alertRow;
+    private FrameLayout panel; // the floating window
+    private LinearLayout alertRow;
     private GradientDrawable panelBg;
     private TextView speedView, infoView, limitView, alertDistView;
     private LocationManager lm;
@@ -245,9 +247,10 @@ public class OverlayService extends Service implements LocationListener {
     private void showPanel() {
         float s = prefs.getInt("size", 1) == 0 ? 0.8f : prefs.getInt("size", 1) == 2 ? 1.3f : 1f;
 
-        panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(10 * s), dp(8 * s), dp(10 * s), dp(8 * s));
+        panel = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(10 * s), dp(8 * s), dp(34 * s), dp(8 * s)); // room on the right for the close button
         panelBg = new GradientDrawable();
         panelBg.setCornerRadius(dp(14 * s));
         panelBg.setColor(COLOR_PANEL);
@@ -270,7 +273,7 @@ public class OverlayService extends Service implements LocationListener {
         alertDistView = text(18 * s, Color.WHITE, true);
         alertDistView.setPadding(dp(8 * s), 0, 0, 0);
         alertRow.addView(alertDistView);
-        panel.addView(alertRow);
+        col.addView(alertRow);
 
         LinearLayout speedRow = new LinearLayout(this);
         speedRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -282,11 +285,26 @@ public class OverlayService extends Service implements LocationListener {
         unit.setText(" km/h");
         unit.setPadding(0, 0, 0, dp(6 * s));
         speedRow.addView(unit);
-        panel.addView(speedRow);
+        col.addView(speedRow);
 
         infoView = text(14 * s, COLOR_ACCENT, true);
         infoView.setText("定位中…");
-        panel.addView(infoView);
+        col.addView(infoView);
+        panel.addView(col);
+
+        // Close button, top right. A tap closes the window and stops the service.
+        TextView close = text(17 * s, COLOR_TEXT, true);
+        close.setText("✕");
+        close.setGravity(Gravity.CENTER);
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(0x55FFFFFF);
+        close.setBackground(closeBg);
+        close.setContentDescription("關閉懸浮視窗");
+        close.setOnClickListener(v -> stopSelf());
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(28 * s), dp(28 * s), Gravity.TOP | Gravity.END);
+        clp.setMargins(0, dp(4 * s), dp(4 * s), 0);
+        panel.addView(close, clp);
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         lp = new WindowManager.LayoutParams(

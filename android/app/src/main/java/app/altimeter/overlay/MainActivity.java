@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -30,7 +31,10 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private TextView status;
-    private Button toggle;
+    private Button toggle, update;
+    private TextView updateStatus;
+    private boolean updating;
+    private long lastCheck;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -81,8 +85,18 @@ public class MainActivity extends Activity {
         col.addView(label("視窗大小（變更後請關閉再重新啟動懸浮視窗）"));
         col.addView(spinner(SIZE_LABELS, prefs.getInt("size", 1), i -> prefs.edit().putInt("size", i).apply()));
 
+        update = new Button(this);
+        update.setText("檢查更新");
+        update.setOnClickListener(v -> checkUpdate(true));
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = pad;
+        col.addView(update, ulp);
+        updateStatus = label("目前版本 " + Updater.installedName(this) + "。開啟本頁時會自動檢查並安裝新版。");
+        updateStatus.setTextSize(13);
+        col.addView(updateStatus);
+
         TextView note = label("測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式。"
-                + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。\n版本 1.1");
+                + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。");
         note.setPadding(0, pad, 0, 0);
         note.setTextSize(12);
         col.addView(note);
@@ -90,6 +104,68 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
         setContentView(scroll);
+        onInstallResult(getIntent());
+    }
+
+    // ---------- self-update ----------
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        onInstallResult(intent);
+    }
+
+    /** The system installer reports back here: either it needs the user's confirmation, or it finished. */
+    private void onInstallResult(Intent intent) {
+        if (intent == null || !Updater.ACTION_INSTALL_RESULT.equals(intent.getAction())) return;
+        if (Updater.token == 0 || intent.getLongExtra(Updater.EXTRA_TOKEN, 0) != Updater.token) return;
+        int st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = Build.VERSION.SDK_INT >= 33
+                    ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
+                    : (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                try {
+                    startActivity(confirm);
+                    updateStatus.setText("請在系統畫面按「更新」完成安裝。");
+                } catch (RuntimeException e) {
+                    updateStatus.setText("無法開啟安裝畫面。");
+                }
+            }
+        } else if (st != PackageInstaller.STATUS_SUCCESS) {
+            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            updateStatus.setText("更新未完成" + (msg == null ? "" : "（" + msg + "）") + "，可再按「檢查更新」。");
+        }
+        intent.setAction(null); // handle once
+    }
+
+    private void checkUpdate(boolean manual) {
+        long now = System.currentTimeMillis();
+        if (updating || (!manual && now - lastCheck < 10 * 60_000L)) return;
+        updating = true;
+        lastCheck = now;
+        if (manual) updateStatus.setText("檢查中…");
+        final int mine = Updater.installedCode(this);
+        new Thread(() -> {
+            String msg;
+            try {
+                Updater.Release r = Updater.latest();
+                if (r.code <= mine) {
+                    msg = "目前版本 " + Updater.installedName(this) + "，已是最新。";
+                } else {
+                    runOnUiThread(() -> updateStatus.setText("發現新版 " + r.name + "，下載中…"));
+                    Updater.downloadAndInstall(getApplicationContext(), r);
+                    msg = "新版 " + r.name + " 已下載，安裝中…（安裝完成後請重新開啟高度儀）";
+                }
+            } catch (Exception e) {
+                msg = manual ? "無法檢查更新，請確認網路後再試。" : null;
+            }
+            final String m = msg;
+            runOnUiThread(() -> {
+                updating = false;
+                if (m != null) updateStatus.setText(m);
+            });
+        }).start();
     }
 
     private TextView label(String s) {
@@ -127,6 +203,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        checkUpdate(false);
     }
 
     private boolean hasLocation() {
