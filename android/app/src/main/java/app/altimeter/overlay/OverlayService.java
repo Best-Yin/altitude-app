@@ -90,6 +90,18 @@ public class OverlayService extends Service implements LocationListener {
     private static final double SECTION_ENTER_M = 120;     // this close to the zone's point counts as entering
     private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
     private TripRecorder trip;
+
+    // How we are travelling, guessed from the sustained speed: shown as a small moving picture.
+    private static final int MODE_NONE = 0, MODE_WALK = 1, MODE_BIKE = 2, MODE_CAR = 3, MODE_TRAIN = 4, MODE_PLANE = 5;
+    private static final String[] MODE_ICON = {"", "\uD83D\uDEB6", "\uD83D\uDEB4", "\uD83D\uDE97", "\uD83D\uDE84", "\u2708\uFE0F"};
+    private static final long MODE_DOWN_MS = 120_000; // a slower mode must last this long (a car in a jam stays a car)
+    private TextView modeView;
+    private android.animation.ObjectAnimator modeAnim;
+    private int mode = MODE_NONE;
+    private float speedAvg = Float.NaN; // smoothed over roughly 20 s
+    private long speedAvgAt, slowerSince;
+    private double demLat = 999, demLon = 999;
+    private long wxOkAt;
     private long tripSavedAt;
     private CameraDb.Camera section;
     private double sectionDist; // metres driven since entering
@@ -106,6 +118,10 @@ public class OverlayService extends Service implements LocationListener {
                     panelBg.setColor(COLOR_PANEL);
                 }
                 prevFix = null;
+                if (modeAnim.isStarted()) {
+                    modeAnim.cancel();
+                    modeView.setTranslationY(0);
+                }
             }
             main.postDelayed(this, 1000);
         }
@@ -320,6 +336,16 @@ public class OverlayService extends Service implements LocationListener {
         clp.setMargins(0, dp(4 * s), dp(4 * s), 0);
         panel.addView(close, clp);
 
+        // Travel-mode picture under the close button.
+        modeView = text(20 * s, COLOR_TEXT, false);
+        modeView.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(dp(30 * s), dp(30 * s), Gravity.TOP | Gravity.END);
+        mlp.setMargins(0, dp(36 * s), dp(3 * s), 0);
+        panel.addView(modeView, mlp);
+        modeAnim = android.animation.ObjectAnimator.ofFloat(modeView, "translationY", 0f, -dp(4 * s));
+        modeAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        modeAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -414,7 +440,8 @@ public class OverlayService extends Service implements LocationListener {
 
         // Camera ahead: only while driving toward it.
         CameraDb.Hit hit = null;
-        if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading)) {
+        updateMode(loc, kmh, nowMs);
+        if (!Float.isNaN(kmh) && kmh >= 15f && !Float.isNaN(heading) && mode != MODE_TRAIN && mode != MODE_PLANE) {
             hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500));
         }
 
@@ -468,6 +495,46 @@ public class OverlayService extends Service implements LocationListener {
         renderInfo(loc);
     }
 
+    private void updateMode(Location loc, float kmh, long nowMs) {
+        if (Float.isNaN(kmh)) return;
+        float dt = speedAvgAt == 0 ? 0 : Math.min((nowMs - speedAvgAt) / 1000f, 10f);
+        speedAvgAt = nowMs;
+        speedAvg = Float.isNaN(speedAvg) ? kmh : speedAvg + (kmh - speedAvg) * Math.min(1f, dt / 20f);
+
+        boolean moving = speedAvg >= 1.5f;
+        if (moving) {
+            // High and fast can only be an aircraft; otherwise the speed band decides.
+            boolean high = loc.hasAltitude() && loc.getAltitude() > 3500;
+            int guess = speedAvg >= 330 || (high && speedAvg >= 150) ? MODE_PLANE
+                    : speedAvg >= 160 ? MODE_TRAIN
+                    : speedAvg >= 30 ? MODE_CAR
+                    : speedAvg >= 8 ? MODE_BIKE : MODE_WALK;
+            if (guess >= mode) {
+                mode = guess;
+                slowerSince = 0;
+            } else {
+                if (slowerSince == 0) slowerSince = nowMs;
+                if (nowMs - slowerSince >= MODE_DOWN_MS) {
+                    mode = guess;
+                    slowerSince = 0;
+                }
+            }
+        }
+        modeView.setText(MODE_ICON[mode]);
+        // The picture bobs while moving - quicker for faster vehicles - and rests when stopped.
+        if (moving && mode != MODE_NONE) {
+            long period = mode == MODE_WALK ? 450 : mode == MODE_BIKE ? 350 : mode == MODE_CAR ? 250 : 180;
+            if (modeAnim.getDuration() != period || !modeAnim.isStarted()) {
+                modeAnim.cancel();
+                modeAnim.setDuration(period);
+                modeAnim.start();
+            }
+        } else if (modeAnim.isStarted()) {
+            modeAnim.cancel();
+            modeView.setTranslationY(0);
+        }
+    }
+
     private void saveTrip() {
         tripSavedAt = SystemClock.elapsedRealtime();
         if (trip == null || !trip.worthKeeping()) return;
@@ -518,10 +585,19 @@ public class OverlayService extends Service implements LocationListener {
     }
 
     private void renderInfo(Location loc) {
-        Double alt = mslAlt != null ? mslAlt : demAlt != null ? demAlt : loc.hasAltitude() ? Double.valueOf(loc.getAltitude()) : null;
+        // Satellite height first (works with no network, also in the air). The terrain height from the network
+        // only replaces a raw satellite height when it was fetched for this spot and we are clearly on the ground.
+        Double gpsAlt = loc.hasAltitude() ? Double.valueOf(loc.getAltitude()) : null;
+        boolean demHere = demAlt != null && CameraDb.distance(loc.getLatitude(), loc.getLongitude(), demLat, demLon) < 1500;
+        Double alt;
+        if (mslAlt != null && gpsAlt != null) alt = mslAlt;
+        else if (demHere && (gpsAlt == null || Math.abs(gpsAlt - demAlt) < 100)) alt = demAlt;
+        else alt = gpsAlt;
+        // Ground temperature means nothing in the air, nor when it is old.
+        boolean tempOk = temperature != null && mode != MODE_PLANE && SystemClock.elapsedRealtime() - wxOkAt < 30 * 60_000L;
         StringBuilder sb = new StringBuilder();
         sb.append("▲ ").append(alt == null ? "--" : String.valueOf(Math.round(alt))).append(" m");
-        if (temperature != null) sb.append("   ").append(String.format(Locale.US, "%.1f", temperature)).append("°C");
+        if (tempOk) sb.append("   ").append(String.format(Locale.US, "%.1f", temperature)).append("°C");
         infoView.setText(sb);
     }
 
@@ -555,8 +631,15 @@ public class OverlayService extends Service implements LocationListener {
             final Double t = temp, d = dem;
             main.post(() -> {
                 wxBusy = false;
-                if (t != null) temperature = t;
-                if (d != null) demAlt = d;
+                if (t != null) {
+                    temperature = t;
+                    wxOkAt = SystemClock.elapsedRealtime();
+                }
+                if (d != null) {
+                    demAlt = d;
+                    demLat = lat;
+                    demLon = lon;
+                }
                 if (t == null && d == null) wxLat = wxLon = 999; // offline: try again after the short back-off
             });
         });
@@ -596,6 +679,7 @@ public class OverlayService extends Service implements LocationListener {
     public void onDestroy() {
         running = false;
         main.removeCallbacks(watchdog);
+        if (modeAnim != null) modeAnim.cancel();
         saveTrip();
         tripIo.shutdown(); // lets the final save finish
         if (TripRecorder.current == trip) TripRecorder.current = null;
