@@ -18,6 +18,7 @@ final class CameraDb {
         int heading = -1; // travel direction the camera watches, degrees; -1 when unknown
         String address;
         boolean section;  // average-speed (section) enforcement
+        boolean mainline; // on a national freeway's own lanes, not a ramp
         boolean fast;     // on a freeway, expressway or elevated road, judging by the address
         double sectionLen; // metres, read from the kilometre posts in the address; 0 when unknown
     }
@@ -50,6 +51,7 @@ final class CameraDb {
             if (c.section) c.sectionLen = sectionLength(c.address);
             if (c.heading < 0) c.heading = headingFromText(c.address);
             c.fast = FAST_ROAD.matcher(c.address).find();
+            c.mainline = c.address.contains("國道") && !c.address.contains("匝道") && !c.address.contains("交流道");
             list[i] = c;
         }
         cams = list;
@@ -115,8 +117,9 @@ final class CameraDb {
             if (off >= 90) continue; // behind us
             if (off > 20 && d * Math.sin(Math.toRadians(off)) > 40) continue; // not on our road
             if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) continue;
-            // The reverse: holding freeway speed, a 40-60 km/h street camera belongs to a road beside or below.
-            if (!c.fast && c.limit <= 60 && avgKmh >= c.limit + 35) continue;
+            // The reverse: holding freeway speed, a 40-60 km/h camera belongs to a ramp or a road beside or below.
+            // Low limits on the freeway's own lanes (where it ends) are always kept.
+            if (!c.mainline && c.limit <= 60 && avgKmh >= c.limit + 35) continue;
             if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
             best = new Hit();
             best.cam = c;
