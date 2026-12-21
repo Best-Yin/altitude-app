@@ -90,6 +90,7 @@ public class OverlayService extends Service implements LocationListener {
     private static final double SECTION_ENTER_M = 120;     // this close to the zone's point counts as entering
     private static final double SECTION_FALLBACK_M = 5000; // zones whose length the data does not state
     private TripRecorder trip;
+    private int panelColor = COLOR_PANEL; // background with the transparency chosen in the settings
 
     // Step counter: the sensor reports steps since the phone booted, so the first reading is the trip's zero.
     private android.hardware.SensorManager sensors;
@@ -130,7 +131,7 @@ public class OverlayService extends Service implements LocationListener {
                 speedView.setTextColor(COLOR_TEXT);
                 if (section == null) {
                     alertRow.setVisibility(View.GONE);
-                    panelBg.setColor(COLOR_PANEL);
+                    panelBg.setColor(panelColor);
                 }
                 prevFix = null;
                 if (modeAnim.isStarted()) {
@@ -293,19 +294,22 @@ public class OverlayService extends Service implements LocationListener {
         t.setTextColor(color);
         t.setIncludeFontPadding(false);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setShadowLayer(dp(3), 0, dp(1), 0xE6000000); // keeps text readable over a see-through panel
         return t;
     }
 
     private void showPanel() {
         float s = prefs.getInt("size", 1) == 0 ? 0.8f : prefs.getInt("size", 1) == 2 ? 1.3f : 1f;
 
+        int[] alphas = {0xE6, 0x8C, 0x40}; // solid, half, mostly see-through
+        panelColor = (alphas[Math.max(0, Math.min(2, prefs.getInt("alpha", 1)))] << 24) | (COLOR_PANEL & 0xFFFFFF);
         panel = new FrameLayout(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(10 * s), dp(8 * s), dp(34 * s), dp(8 * s)); // room on the right for the close button
         panelBg = new GradientDrawable();
         panelBg.setCornerRadius(dp(14 * s));
-        panelBg.setColor(COLOR_PANEL);
+        panelBg.setColor(panelColor);
         panelBg.setStroke(dp(1), 0x66FFFFFF);
         panel.setBackground(panelBg);
 
@@ -315,6 +319,7 @@ public class OverlayService extends Service implements LocationListener {
         alertRow.setGravity(Gravity.CENTER_VERTICAL);
         alertRow.setVisibility(View.GONE);
         limitView = text(15 * s, Color.BLACK, true);
+        limitView.setShadowLayer(0, 0, 0, 0);
         limitView.setGravity(Gravity.CENTER);
         GradientDrawable sign = new GradientDrawable();
         sign.setShape(GradientDrawable.OVAL);
@@ -508,7 +513,7 @@ public class OverlayService extends Service implements LocationListener {
         } else {
             over = false;
             alertRow.setVisibility(View.GONE);
-            panelBg.setColor(COLOR_PANEL);
+            panelBg.setColor(panelColor);
         }
         speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
 

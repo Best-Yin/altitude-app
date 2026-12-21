@@ -94,6 +94,9 @@ public class MainActivity extends Activity {
         col.addView(label("視窗大小（變更後請關閉再重新啟動懸浮視窗）"));
         col.addView(spinner(SIZE_LABELS, prefs.getInt("size", 1), i -> prefs.edit().putInt("size", i).apply()));
 
+        col.addView(label("視窗透明度（變更後請關閉再重新啟動懸浮視窗）"));
+        col.addView(spinner(new String[]{"不透明", "半透明", "高透明"}, prefs.getInt("alpha", 1), i -> prefs.edit().putInt("alpha", i).apply()));
+
         Button trips = new Button(this);
         trips.setText("行程紀錄");
         trips.setOnClickListener(v -> startActivity(new Intent(this, TripActivity.class)));
