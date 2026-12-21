@@ -115,6 +115,7 @@ public class OverlayService extends Service implements LocationListener {
     private TextView modeView;
     private android.animation.ObjectAnimator modeAnim;
     private int mode = MODE_NONE;
+    private boolean cameraAlert; // a camera warning is showing: the travel picture becomes a camera
     private float speedAvg = Float.NaN; // smoothed over roughly 20 s
     private long speedAvgAt, slowerSince;
     private double demLat = 999, demLon = 999;
@@ -133,6 +134,10 @@ public class OverlayService extends Service implements LocationListener {
                 if (section == null) {
                     alertRow.setVisibility(View.GONE);
                     panelBg.setColor(panelColor);
+                    if (cameraAlert) {
+                        cameraAlert = false;
+                        modeView.setText(MODE_ICON[mode]);
+                    }
                 }
                 prevFix = null;
                 if (modeAnim.isStarted()) restMode();
@@ -622,6 +627,16 @@ public class OverlayService extends Service implements LocationListener {
         }
         speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
 
+        // While a camera warning shows, a camera stands in for the walker / car; it comes back afterwards.
+        boolean cam = alertRow.getVisibility() == View.VISIBLE;
+        if (cam) {
+            modeView.setText("\uD83D\uDCF7");
+            if (modeAnim.isStarted()) restMode();
+        } else if (cameraAlert) {
+            modeView.setText(MODE_ICON[mode]);
+        }
+        cameraAlert = cam;
+
         refreshAltitude(loc);
         refreshWeather(loc.getLatitude(), loc.getLongitude());
         renderInfo(loc);
@@ -652,6 +667,7 @@ public class OverlayService extends Service implements LocationListener {
                 }
             }
         }
+        if (cameraAlert) return; // the camera picture is showing instead
         modeView.setText(MODE_ICON[mode]);
         // The picture crosses its track while moving - quicker for faster vehicles - and rests when stopped.
         if (moving && mode != MODE_NONE) {
