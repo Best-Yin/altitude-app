@@ -10,16 +10,24 @@ android {
         applicationId 'app.altimeter.overlay'
         minSdk 26
         targetSdk 34
-        versionCode 16
-        versionName '1.15'
+        versionCode 17
+        versionName '1.16'
     }
-    // A fixed debug key kept in the repository, so every build can be installed over the previous one.
+    // The key in this repository is public and proves nothing. It stays because versions up to 1.15 were signed
+    // with it: published builds are signed by it and by the private release key together (see sign-release.sh),
+    // which is what lets them install over those versions. It also signs local debug builds.
     signingConfigs {
         debug {
             storeFile file('../debug.keystore')
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+        }
+    }
+    buildTypes {
+        // Built unsigned; sign-release.sh signs it with the release key, which is never in the repository.
+        release {
+            minifyEnabled false
         }
     }
     compileOptions {
