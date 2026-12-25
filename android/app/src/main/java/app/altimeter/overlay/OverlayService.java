@@ -122,6 +122,12 @@ public class OverlayService extends Service implements LocationListener {
     private long wxOkAt;
     private long tripSavedAt;
     private CameraDb.Camera section;
+
+    // Diagnostics: the nearest camera and why it is or is not being warned about; cameras driven past.
+    private String nearText = "";
+    private final Map<CameraDb.Camera, String> lastWhy = new HashMap<>();
+    private CameraDb.Camera lastPassed;
+    private long testUntil;
     private double sectionDist; // metres driven since entering
     private long sectionStart;  // SystemClock.elapsedRealtime()
     private Object altConverter; // android.location.altitude.AltitudeConverter, API 34+; used on altIo only
@@ -532,6 +538,27 @@ public class OverlayService extends Service implements LocationListener {
     boolean speeding() { return speedView != null && speedView.getCurrentTextColor() == COLOR_DANGER; }
     boolean alerting() { return alertRow != null && alertRow.getVisibility() == View.VISIBLE; }
     CharSequence alertLimit() { return limitView == null ? "" : limitView.getText(); }
+    String nearText() { return nearText; }
+
+    /** Shows and speaks a sample warning for a few seconds, to check that the window and the voice work. */
+    void testAlert() {
+        if (panel == null) return;
+        testUntil = SystemClock.elapsedRealtime() + 6000;
+        limitView.setText("50");
+        alertDistView.setText("測試：平面道路照相\n500 公尺");
+        alertRow.setVisibility(View.VISIBLE);
+        panelBg.setColor(COLOR_WARN);
+        say("測試。前方500 公尺平面道路測速照相，速限50");
+        main.postDelayed(() -> {
+            if (panel != null && section == null) {
+                cameraAlert = false;
+                modeView.setText(MODE_ICON[mode]);
+                alertRow.setVisibility(View.GONE);
+                panelBg.setColor(panelColor);
+            }
+        }, 6200);
+    }
+
     CharSequence alertText() { return alertDistView == null ? "" : alertDistView.getText(); }
 
     // ---------- location ----------
@@ -582,6 +609,31 @@ public class OverlayService extends Service implements LocationListener {
             hit = cameras.ahead(loc.getLatitude(), loc.getLongitude(), heading, prefs.getInt("alertDist", 500), Float.isNaN(speedAvg) ? kmh : speedAvg);
         }
 
+        // Diagnostics, independent of the warning itself.
+        CameraDb.Hit near = cameras.size() == 0 ? null : cameras.nearest(loc.getLatitude(), loc.getLongitude(), 2000);
+        if (cameras.size() == 0) {
+            nearText = "測速資料尚未載入";
+        } else if (near == null) {
+            nearText = "2 公里內沒有測速照相";
+        } else {
+            String why;
+            if (Float.isNaN(kmh) || kmh < 15f) why = "時速未達 15";
+            else if (Float.isNaN(heading)) why = "尚未取得行進方向";
+            else if (mode == MODE_TRAIN || mode == MODE_PLANE) why = "判定為高鐵或飛機";
+            else if (near.distance > prefs.getInt("alertDist", 500)) why = "還沒進入提醒距離";
+            else why = CameraDb.why(near.cam, loc.getLatitude(), loc.getLongitude(), near.distance, heading, Float.isNaN(speedAvg) ? kmh : speedAvg);
+            nearText = "最近的測速照相：" + CameraDb.formatDistance(near.distance) + "・" + near.cam.kind + "・速限 " + near.cam.limit
+                    + "\n" + (why == null ? "✓ 提醒中" : "未提醒：" + why);
+            if (near.distance <= 600 && !"在後方".equals(why)) lastWhy.put(near.cam, why == null ? "" : why);
+            if (near.distance <= 120 && near.cam != lastPassed && trip != null && !Float.isNaN(kmh) && kmh >= 15f) {
+                lastPassed = near.cam;
+                Long at = warned.get(near.cam);
+                boolean told = at != null && System.currentTimeMillis() - at < 3 * 60_000L;
+                String note = lastWhy.get(near.cam);
+                trip.passed(near.cam, told, told ? "" : note == null || note.isEmpty() ? "原因不明" : note);
+            }
+        }
+
         // Section enforcement: entering at the zone's point, then average speed until its length is driven.
         if (section != null) {
             sectionDist += step;
@@ -622,8 +674,10 @@ public class OverlayService extends Service implements LocationListener {
             panelBg.setColor(over ? COLOR_OVER : COLOR_WARN);
         } else {
             over = false;
-            alertRow.setVisibility(View.GONE);
-            panelBg.setColor(panelColor);
+            if (nowMs >= testUntil) { // a sample warning stays up for its few seconds
+                alertRow.setVisibility(View.GONE);
+                panelBg.setColor(panelColor);
+            }
         }
         speedView.setTextColor(over ? COLOR_DANGER : COLOR_TEXT);
 

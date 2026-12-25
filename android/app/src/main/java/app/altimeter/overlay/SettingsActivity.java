@@ -69,6 +69,15 @@ public class SettingsActivity extends Activity {
         });
         col.addView(link, wide(pad));
 
+        col.addView(button("測試測速提醒（畫面與語音）", v -> {
+            OverlayService s = OverlayService.instance;
+            if (s == null) {
+                android.widget.Toast.makeText(this, "請先回主畫面啟動 B Speed", android.widget.Toast.LENGTH_LONG).show();
+            } else {
+                s.testAlert();
+                android.widget.Toast.makeText(this, "已送出測試提醒：請聽語音，並回主畫面或看懸浮視窗", android.widget.Toast.LENGTH_LONG).show();
+            }
+        }), wide(0));
         col.addView(button("重新查看使用說明", v -> startActivity(new Intent(this, SetupActivity.class))), wide(0));
         col.addView(button("檢查更新（目前版本 " + Updater.installedName(this) + "）", v -> {
             startActivity(new Intent(this, MainActivity.class).putExtra("checkUpdate", true)

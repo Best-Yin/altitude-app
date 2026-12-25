@@ -211,7 +211,7 @@ public class MainActivity extends Activity {
             }
         }
         TripRecorder t = TripRecorder.current;
-        tripView.setText(t == null ? "" : "本次行程\n" + TripRecorder.summary(t.toJson()));
+        tripView.setText((s == null ? "" : s.nearText() + "\n\n") + (t == null ? "" : "本次行程\n" + TripRecorder.summary(t.toJson())));
     }
 
     private void openMaps() {

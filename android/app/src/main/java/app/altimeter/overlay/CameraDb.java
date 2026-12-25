@@ -127,14 +127,39 @@ final class CameraDb {
             if (Math.abs(c.lat - lat) > dLat || Math.abs(c.lon - lon) > dLon) continue;
             double d = distance(lat, lon, c.lat, c.lon);
             if (d > maxDist || (best != null && d >= best.distance)) continue;
-            double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
-            if (off >= 90) continue; // behind us
-            if (off > 20 && d * Math.sin(Math.toRadians(off)) > 40) continue; // not on our road
-            if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) continue;
-            // The reverse: holding freeway speed, a 40-60 km/h camera belongs to a ramp or a road beside or below.
-            // Low limits on the freeway's own lanes (where it ends) are always kept.
-            if (!c.mainline && c.limit <= 60 && avgKmh >= c.limit + 35) continue;
-            if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
+            if (why(c, lat, lon, d, heading, avgKmh) != null) continue;
+            best = new Hit();
+            best.cam = c;
+            best.distance = d;
+        }
+        return best;
+    }
+
+    /** Why a camera at distance d is not warned about, in words for the diagnostics; null when it qualifies. */
+    static String why(Camera c, double lat, double lon, double d, float heading, float avgKmh) {
+        double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
+        if (off >= 90) return "在後方";
+        double lateral = d * Math.sin(Math.toRadians(off));
+        if (off > 25 && lateral > 60) return "不在行進路線上（偏 " + Math.round(lateral) + " 公尺）";
+        if (c.fast && c.limit >= 70 && avgKmh < c.limit * 0.6f) return "車速遠低於速限，判定在橋下或旁邊道路";
+        // The reverse: holding freeway speed, a 40-60 km/h camera belongs to a ramp or a road beside or below.
+        // Low limits on the freeway's own lanes (where it ends) are always kept.
+        if (!c.mainline && c.limit <= 60 && avgKmh >= c.limit + 35) return "車速遠高於速限，判定在別條路";
+        // Stated directions are rough (four compass points, or a freeway's nominal north/south), so only a
+        // clearly opposite one rules a camera out.
+        if (c.heading >= 0 && angleDiff(heading, c.heading) > 110) return "對向車道";
+        return null;
+    }
+
+    /** The closest camera within maxDist metres in any direction; null when there is none. */
+    Hit nearest(double lat, double lon, double maxDist) {
+        double dLat = maxDist / 111000.0;
+        double dLon = dLat / Math.cos(Math.toRadians(lat));
+        Hit best = null;
+        for (Camera c : cams) {
+            if (Math.abs(c.lat - lat) > dLat || Math.abs(c.lon - lon) > dLon) continue;
+            double d = distance(lat, lon, c.lat, c.lon);
+            if (d > maxDist || (best != null && d >= best.distance)) continue;
             best = new Hit();
             best.cam = c;
             best.distance = d;

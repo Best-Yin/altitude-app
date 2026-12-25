@@ -34,6 +34,7 @@ final class TripRecorder {
     private double dist;
     int steps = -1; // counted by the phone's step sensor since the trip began; -1 when unavailable
     private float max = Float.NaN, min = Float.NaN;
+    private final JSONArray cams = new JSONArray(); // cameras passed: [address, limit, kind, warned 0/1, note]
     private final JSONArray pts = new JSONArray(); // [seconds since start, lat, lon, km/h, altitude m]
     private double lastLat = 999, lastLon = 999;
     private long lastPtEl;
@@ -78,6 +79,13 @@ final class TripRecorder {
         return movingNow;
     }
 
+    /** Notes a camera we drove past, and whether a warning was given, so misses can be looked into afterwards. */
+    void passed(CameraDb.Camera c, boolean warned, String note) {
+        JSONArray r = new JSONArray();
+        r.put(c.address).put(c.limit).put(c.kind).put(warned ? 1 : 0).put(note == null ? "" : note);
+        cams.put(r);
+    }
+
     boolean worthKeeping() {
         return dist >= MIN_TRIP_M && pts.length() >= 2;
     }
@@ -95,6 +103,7 @@ final class TripRecorder {
             if (!Float.isNaN(max)) o.put("maxKmh", Math.round(max));
             if (!Float.isNaN(min)) o.put("minKmh", Math.round(min));
             if (steps >= 0) o.put("steps", steps);
+            o.put("cams", cams);
             o.put("points", pts);
         } catch (Exception ignored) {
             // values above are always finite
@@ -165,6 +174,24 @@ final class TripRecorder {
         return when(o.optLong("start")) + "　" + km(o.optDouble("distanceM")) + "　" + duration(o.optLong("durationMs"));
     }
 
+    private static String camSummary(JSONObject o) {
+        JSONArray cs = o.optJSONArray("cams");
+        if (cs == null || cs.length() == 0) return "";
+        int warned = 0;
+        StringBuilder missed = new StringBuilder();
+        for (int i = 0; i < cs.length(); i++) {
+            JSONArray r = cs.optJSONArray(i);
+            if (r == null) continue;
+            if (r.optInt(3) == 1) {
+                warned++;
+            } else {
+                missed.append("\n　✗ ").append(r.optString(2)).append(" 速限").append(r.optInt(1)).append("　").append(r.optString(0))
+                        .append("\n　　").append(r.optString(4));
+            }
+        }
+        return "\n經過測速照相　" + cs.length() + " 支，已提醒 " + warned + " 支" + (missed.length() > 0 ? "\n未提醒的：" + missed : "");
+    }
+
     static String summary(JSONObject o) {
         long ms = o.optLong("durationMs"), moving = o.optLong("movingMs");
         return "出發時間　" + when(o.optLong("start"))
@@ -174,6 +201,7 @@ final class TripRecorder {
                 + "\n行進均速　" + num(o, "movingAvgKmh") + " km/h（不含停等）"
                 + "\n最高時速　" + num(o, "maxKmh") + " km/h"
                 + "\n最低時速　" + num(o, "minKmh") + " km/h（行進中，不計停車）"
-                + (o.has("steps") ? "\n步數　　　" + o.optInt("steps") + " 步" : "");
+                + (o.has("steps") ? "\n步數　　　" + o.optInt("steps") + " 步" : "")
+                + camSummary(o);
     }
 }
