@@ -83,6 +83,14 @@ public class DriveScenariosTest {
     }
 
     @Test
+    public void roadRunningAcrossItsStatedDirectionStillWarns() {
+        // Freeway 1 through Taoyuan is labelled "northbound" while the road itself runs east.
+        Sim s = new Sim(Sim.db(Sim.cam(Sim.at(0, 1500), 100, 0, "國道一號國道一號北向50公里", false)));
+        s.drive(90, 100, 90);
+        assertEquals(1, s.said.size());
+    }
+
+    @Test
     public void bothWaysCameraWarnsFromEitherSide() {
         String cam = Sim.cam(Sim.at(1500, 0), 60, -1, "新北市省道台2線80K（雙向）", false);
         Sim north = new Sim(Sim.db(cam));

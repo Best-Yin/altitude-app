@@ -233,6 +233,8 @@ final class CameraDb {
         return "平面道路";
     }
 
+    static final double OPPOSITE_DEG = 110;
+
     int size() {
         return cams.length;
     }
@@ -265,7 +267,9 @@ final class CameraDb {
             if (off >= 90) continue; // behind us
             double allow = winding ? Math.max(40, d * 0.75) : Math.min(70, 40 + d * 0.06);
             if (d * Math.sin(Math.toRadians(off)) > allow) continue; // not on our road
-            if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
+            // A stated direction is only one of four compass points, or a freeway's nominal north / south, so a
+            // road can run well across its label. Only a clearly opposite direction rules a camera out.
+            if (c.heading >= 0 && angleDiff(heading, c.heading) > OPPOSITE_DEG) continue;
             boolean fits = matcher.fits(c, avgKmh, history);
             Hit current = fits ? best : doubted;
             if (current != null && d >= current.distance) continue;
