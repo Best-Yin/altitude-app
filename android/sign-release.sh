@@ -23,5 +23,8 @@ OUT=app/build/outputs/apk/release/app-release.apk
   --lineage signing/lineage.bin \
   --out "$OUT" "$OUT.aligned"
 rm -f "$OUT.aligned"
-"$BT/apksigner" verify --min-sdk-version 33 --print-certs "$OUT" | grep "certificate SHA-256"
+# The result must carry the release key recorded in signing/lineage.bin; a wrong keystore stops here.
+EXPECT=051f0a1ba02ee2ebea2c345022f9abe1c73e91ada1451967366b6b968d8abcdb
+"$BT/apksigner" verify --min-sdk-version 33 --print-certs "$OUT" | grep "certificate SHA-256" | tee /dev/stderr | grep -q "$EXPECT" \
+  || { echo "the release key does not match the expected one" >&2; exit 1; }
 echo "signed: $OUT"
