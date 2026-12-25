@@ -77,6 +77,7 @@ public class SettingsActivity extends Activity {
         }), wide(0));
 
         col.addView(label(OverlayService.dataInfo));
+        col.addView(label("測速點所在道路：依 OpenStreetMap 貢獻者的道路資料（經 Overture Maps）比對。"));
 
         TextView note = label("測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），僅含固定式。"
                 + "氣象與地形高度：Open-Meteo。提醒僅供參考，請依現場標誌行駛。");

@@ -44,6 +44,7 @@ final class AlertEngine {
     }
 
     static final double NEAR_M = 200;          // "about to arrive"
+    static final double SETTLE_M = 25;         // stay this long on an approach before the first call
     static final double REARM_M = 300;         // driven past a camera before it may warn again
     static final long GAP_MS = 5000;           // longer than this between fixes is a signal gap
     static final float BAD_ACCURACY_M = 50;    // worse than this: do not trust the fix for distance
@@ -60,6 +61,7 @@ final class AlertEngine {
         float passedHeading = Float.NaN;
         boolean low;
         boolean ahead; // was in front of us at the previous fix
+        double firstOdo = -1; // odometer when this approach began
     }
 
     private static final class Section {
@@ -140,7 +142,9 @@ final class AlertEngine {
                 CameraDb.Camera c = e.getKey();
                 Track tr = e.getValue();
                 double d = CameraDb.distance(f.lat, f.lon, c.lat, c.lon);
-                boolean ahead = CameraDb.angleDiff(f.heading, CameraDb.bearing(f.lat, f.lon, c.lat, c.lon)) < 90;
+                // Still on the road leading to it (a bend can put the camera behind our shoulder), else by bearing.
+                boolean ahead = c.onApproach(f.lat, f.lon, f.heading) != null
+                        || CameraDb.angleDiff(f.heading, CameraDb.bearing(f.lat, f.lon, c.lat, c.lon)) < 90;
                 if (tr.stage == Stage.PASSED) {
                     if (d > 2000 && odo - tr.passedOdo > 2000) it.remove();
                     continue;
@@ -182,13 +186,17 @@ final class AlertEngine {
                 else hit = null;
             }
             if (hit != null) {
+                // A road that only brushes the approach for a moment (a fork, a slip lane) must not set it off:
+                // the first call waits until we have stayed on it for a short stretch, unless it is already close.
+                if (tr.stage == Stage.NONE && (tr.firstOdo < 0 || f.t - tr.lastSeen > 5000)) tr.firstOdo = odo;
+                boolean settled = odo - tr.firstOdo >= SETTLE_M || hit.distance <= NEAR_M;
                 tr.lastDist = hit.distance;
                 tr.lastSeen = f.t;
                 tr.low = hit.low;
                 tr.ahead = true;
                 boolean over = f.kmh > hit.cam.limit;
                 if (!hit.low) {
-                    if (tr.stage == Stage.NONE) {
+                    if (tr.stage == Stage.NONE && settled) {
                         s.speech.add("前方" + CameraDb.formatDistance(hit.distance) + hit.cam.kind
                                 + (hit.cam.section ? "區間測速起點" : "測速照相") + "，速限" + hit.cam.limit);
                         tr.stage = hit.distance <= NEAR_M ? Stage.NEAR : Stage.APPROACH;

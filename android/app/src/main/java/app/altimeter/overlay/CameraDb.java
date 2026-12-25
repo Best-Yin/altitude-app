@@ -24,6 +24,39 @@ final class CameraDb {
         double sectionLen; // metres, when the record states one length for the zone; 0 when unknown or ambiguous
         boolean both;      // the record says it covers both directions (as opposed to: direction not stated)
         Zone[] zones = new Zone[0]; // section enforcement: every kilometre-post range the address states
+        Approach[] approaches = new Approach[0]; // the road leading to it, per direction watched; empty when not mapped
+        double baseLat, baseLon;   // the position as officially stated; the approach lines are measured from it
+
+        /**
+         * Where we are on the road leading to this camera: {metres still to drive, metres off the line,
+         * clearance of that line}. Null when this position and heading are not on any approach to it.
+         */
+        double[] onApproach(double atLat, double atLon, float ourHeading) {
+            if (Float.isNaN(ourHeading)) return null;
+            double px = (atLon - baseLon) * 111320.0 * Math.cos(Math.toRadians(baseLat));
+            double py = (atLat - baseLat) * 110540.0;
+            double[] best = null;
+            for (Approach a : approaches) {
+                int n = a.x.length;
+                for (int i = 0; i < n - 1; i++) {
+                    double dx = a.x[i + 1] - a.x[i], dy = a.y[i + 1] - a.y[i];
+                    double l2 = dx * dx + dy * dy;
+                    if (l2 == 0) continue;
+                    double t = ((px - a.x[i]) * dx + (py - a.y[i]) * dy) / l2;
+                    if (i == n - 2 && t > 1) continue; // already beyond the camera
+                    t = Math.max(0, Math.min(1, t));
+                    double off = Math.hypot(px - a.x[i] - t * dx, py - a.y[i] - t * dy);
+                    if (off > Approach.REACH_M) continue;
+                    double along = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+                    if (angleDiff(ourHeading, along) > Approach.TURN_DEG) continue; // crossing it, or going the other way
+                    double left = a.cum[n - 1] - a.cum[i] - t * Math.sqrt(l2);
+                    // The closest line wins; where lines run together (two ways in to the same camera), the shorter.
+                    if (best != null && (off > best[1] + 5 || (off > best[1] - 5 && left >= best[0]))) continue;
+                    best = new double[]{left, off, a.clear};
+                }
+            }
+            return best;
+        }
 
         /** The stated zone for our direction of travel; null when the record does not settle which one applies. */
         Zone zoneFor(float ourHeading) {
@@ -47,6 +80,18 @@ final class CameraDb {
         double fromKm, toKm; // kilometre posts, in the order written
         double length;       // metres
         int heading = -1;    // compass direction stated for this stretch; -1 when not stated
+    }
+
+    /**
+     * The road leading to a camera for one direction of travel, traced on a road map when the data is built:
+     * a line that ends at the camera. Being on this line, driving along it, is what "a camera ahead" means.
+     */
+    static final class Approach {
+        static final double REACH_M = 30;  // how far from the line still counts as on this road
+        static final double TURN_DEG = 50; // how far our heading may differ from the line's
+        double[] x, y;  // metres east and north of the camera's stated position, far end first
+        double[] cum;   // distance along the line up to each point
+        double clear;   // half the gap to a different road running alongside, 8 to 30; 30 when there is none
     }
 
     static final class Hit {
@@ -155,6 +200,16 @@ final class CameraDb {
             c.heading = a.isNull(3) ? -1 : a.getInt(3);
             c.address = a.optString(4, "");
             c.section = a.optInt(5, 0) != 0;
+            c.baseLat = c.lat;
+            c.baseLon = c.lon;
+            c.approaches = approachesOf(a.optJSONArray(6), c.lat);
+            if (c.approaches.length > 0) {
+                // Stand the camera on its road: the stated position can be tens of metres to the side.
+                Approach first = c.approaches[0];
+                int n = first.x.length - 1;
+                c.lat = c.baseLat + first.y[n] / 110540.0;
+                c.lon = c.baseLon + first.x[n] / (111320.0 * Math.cos(Math.toRadians(c.baseLat)));
+            }
             c.both = c.address.contains("雙向");
             if (c.section) {
                 c.zones = zonesOf(c.address);
@@ -168,6 +223,30 @@ final class CameraDb {
             list[i] = c;
         }
         cams = list;
+    }
+
+    /** Each line is [clearance, dLat, dLon, dLat, dLon, ...] in 1e-5 degrees from the camera, far end first. */
+    private static Approach[] approachesOf(JSONArray lines, double lat) {
+        if (lines == null) return new Approach[0];
+        java.util.List<Approach> out = new java.util.ArrayList<>();
+        double kx = 111320.0 * Math.cos(Math.toRadians(lat));
+        for (int i = 0; i < lines.length(); i++) {
+            JSONArray l = lines.optJSONArray(i);
+            if (l == null || l.length() < 5) continue;
+            int n = (l.length() - 1) / 2;
+            Approach a = new Approach();
+            a.clear = l.optDouble(0, 30);
+            a.x = new double[n];
+            a.y = new double[n];
+            a.cum = new double[n];
+            for (int k = 0; k < n; k++) {
+                a.y[k] = l.optDouble(1 + 2 * k) * 1e-5 * 110540.0;
+                a.x[k] = l.optDouble(2 + 2 * k) * 1e-5 * kx;
+                if (k > 0) a.cum[k] = a.cum[k - 1] + Math.hypot(a.x[k] - a.x[k - 1], a.y[k] - a.y[k - 1]);
+            }
+            out.add(a);
+        }
+        return out.toArray(new Approach[0]);
     }
 
     // "8.5-13.7K", "137K+295m至141K+458m", "7.9K主線至4.5K", "110k+960m至蘇澳鎮台9線108k+224m", "129.61至126.13K"
@@ -238,35 +317,49 @@ final class CameraDb {
     }
 
     /**
-     * The nearest camera within maxDist metres that lies on the road ahead and, when its direction is known,
-     * watches the way we are travelling. Null when there is none.
+     * The nearest camera within maxDist metres of driving that we are heading for. Null when there is none.
      *
-     * "On the road ahead" means close to the line we are driving along, so cameras on crossing roads, and on
-     * parallel roads more than about 70 m away, are left out. On a bend this delays the warning until the
-     * camera comes into line; on a winding mountain road the corridor is widened instead.
-     * Roads closer together than that cannot be told apart by position; the road test (see RoadMatcher)
-     * then marks the less likely camera as doubted.
+     * A camera whose road was traced on the map counts only while we are on that road, driving along it
+     * towards the camera; the distance is measured along the road. Cameras on crossing roads, on the other
+     * carriageway, or on a road that merely passes nearby are left out.
+     *
+     * Where a different road runs right alongside or above (a frontage road, a street under a viaduct),
+     * position cannot always tell the two apart: the camera is then marked low when we are off its line
+     * or when the road test (see RoadMatcher) says our speed does not fit it.
+     *
+     * The few cameras with no traced road fall back to a straight-line test with a narrow corridor.
      */
     Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh) {
         return ahead(lat, lon, heading, maxDist, avgKmh, null);
     }
 
-    /** As above. A camera the road test doubts is still returned, marked low, when no undoubted one is in range. */
+    /** As above. A doubted camera is still returned, marked low, when no undoubted one is in range. */
     Hit ahead(double lat, double lon, float heading, double maxDist, float avgKmh, TrackHistory history) {
-        double dLat = maxDist / 111000.0;
+        double dLat = (maxDist + 150) / 111000.0;
         double dLon = dLat / Math.cos(Math.toRadians(lat));
         Hit best = null, doubted = null;
         boolean winding = history != null && history.winding();
         for (Camera c : cams) {
             if (Math.abs(c.lat - lat) > dLat || Math.abs(c.lon - lon) > dLon) continue;
-            double d = distance(lat, lon, c.lat, c.lon);
-            if (d > maxDist) continue;
-            double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
-            if (off >= 90) continue; // behind us
-            double allow = winding ? Math.max(40, d * 0.75) : Math.min(70, 40 + d * 0.06);
-            if (d * Math.sin(Math.toRadians(off)) > allow) continue; // not on our road
-            if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
-            boolean fits = matcher.fits(c, avgKmh, history);
+            double d;
+            boolean fits;
+            if (c.approaches.length > 0) {
+                double[] on = c.onApproach(lat, lon, heading);
+                if (on == null || on[0] > maxDist) continue;
+                d = on[0];
+                if (on[2] >= 30) fits = true;                 // no other road alongside: it is ours
+                else if (on[2] >= 15) fits = on[1] <= on[2];  // roads apart enough to tell by position
+                else fits = on[1] <= Math.max(on[2], 12) && matcher.fits(c, avgKmh, history); // stacked or touching
+            } else {
+                d = distance(lat, lon, c.lat, c.lon);
+                if (d > maxDist) continue;
+                double off = angleDiff(heading, bearing(lat, lon, c.lat, c.lon));
+                if (off >= 90) continue; // behind us
+                double allow = winding ? Math.max(40, d * 0.75) : Math.min(70, 40 + d * 0.06);
+                if (d * Math.sin(Math.toRadians(off)) > allow) continue; // not on our road
+                if (c.heading >= 0 && angleDiff(heading, c.heading) > 60) continue;
+                fits = matcher.fits(c, avgKmh, history);
+            }
             Hit current = fits ? best : doubted;
             if (current != null && d >= current.distance) continue;
             Hit h = new Hit();

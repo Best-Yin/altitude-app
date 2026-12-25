@@ -10,8 +10,8 @@ android {
         applicationId 'app.altimeter.overlay'
         minSdk 26
         targetSdk 34
-        versionCode 17
-        versionName '1.16'
+        versionCode 18
+        versionName '1.17'
     }
     // The key in this repository is public and proves nothing. It stays because versions up to 1.15 were signed
     // with it: published builds are signed by it and by the private release key together (see sign-release.sh),

@@ -4,7 +4,8 @@
 
 - 海拔、座標、氣溫全球可用；測速資料僅涵蓋台灣。
 - 定位需要 HTTPS，以 GitHub Pages 發佈即可使用；手機開啟後可「加入主畫面」。
-- 測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺資料集 7320，政府資料開放授權條款第 1 版），`cameras.json` 為快照。
+- 測速資料：內政部警政署「測速執法設置點」（政府資料開放平臺資料集 7320，政府資料開放授權條款第 1 版）。`cameras.json` 由官方清單直接產生，並把每支相機對到實際道路。
+- 道路資料：© OpenStreetMap 貢獻者（ODbL），經 Overture Maps 取得，只用來產生 `cameras.json` 內每支相機的接近路線。
 - 氣象與地形高度：Open-Meteo。地圖：OpenStreetMap、Leaflet。
 
 ## Android 懸浮視窗版
@@ -20,4 +21,5 @@
 - Google 地圖連動：`MapsWatcher`（無障礙服務，只偵測前景 App，不讀取畫面內容）在 Google 地圖到前景時啟動懸浮視窗。
 - 測速提醒邏輯：`AlertEngine`（逐筆定位判斷接近、即將到達、通過、重新進入，以及區間均速）、`SpeechQueue`（語音未就緒或失敗時的處理）、`CameraStore`（測速資料更新）都不依賴 Android，可在電腦上重播模擬行程測試：`cd android && gradle testDebugUnitTest`。
 - 測速資料更新：App 每天讀取 `data/cameras-meta.json`，日期較新就下載 `cameras.json`，核對檢查碼與筆數後才取代舊資料；失敗時沿用最後一份可用資料。更新 `cameras.json` 後要執行 `python3 tools/make_camera_meta.py`。
+- 測速點對道路：`python3 tools/fetch_roads.py official.csv roads.pkl` 下載相機周邊道路，`python3 tools/build_cameras.py official.csv roads.pkl` 產生 `cameras.json`（第 7 欄是每個行車方向的接近路線）與 `docs/camera-roads.md`。App 只在車子開在接近路線上、朝相機行駛時才提醒，距離沿道路計算；沒有對到道路的少數相機才退回直線判斷。
 - 區間測速資料的限制與逐筆檢查結果見 `docs/section-audit.md`（由 `SectionAuditReport` 測試產生）。
